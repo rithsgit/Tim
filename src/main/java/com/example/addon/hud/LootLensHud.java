@@ -1,7 +1,7 @@
 package com.example.addon.hud;
 
 import com.example.addon.Tim;
-import com.example.addon.modules.LootLens;
+import com.example.addon.modules.inventory.LootLens;
 
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.ColorSetting;
@@ -231,7 +231,7 @@ public class LootLensHud extends HudElement {
     @Override
     public void render(HudRenderer renderer) {
         LootLens module = Modules.get().get(LootLens.class);
-        if (module == null || !module.isActive()) { setSize(0, 0); return; }
+        if (module == null) { setSize(0, 0); return; }
 
         switch (layout.get()) {
             case Inline       -> renderInline(renderer, module);

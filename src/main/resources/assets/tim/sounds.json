@@ -3,5 +3,10 @@
     "sounds": [
       "tim:timmy"
     ]
+  },
+  "timmy-day-dreamer": {
+    "sounds": [
+      "tim:timmy-day-dreamer"
+    ]
   }
 }

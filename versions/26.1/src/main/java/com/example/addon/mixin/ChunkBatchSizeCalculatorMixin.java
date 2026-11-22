@@ -1,6 +1,6 @@
 package com.example.addon.mixin;
 
-import com.example.addon.modules.Timethrottle;
+import com.example.addon.modules.utility.Timethrottle;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.client.multiplayer.ChunkBatchSizeCalculator;
 import org.spongepowered.asm.mixin.Mixin;

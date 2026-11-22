@@ -7,8 +7,8 @@ import java.util.List;
 import java.util.Map;
 
 import com.example.addon.Tim;
-import com.example.addon.modules.NeighbourhoodWatch;
-import com.example.addon.modules.NeighbourhoodWatch.PlayerStatus;
+import com.example.addon.modules.safety.NeighbourhoodWatch;
+import com.example.addon.modules.safety.NeighbourhoodWatch.PlayerStatus;
 
 import meteordevelopment.meteorclient.renderer.Renderer2D;
 import meteordevelopment.meteorclient.settings.BoolSetting;

@@ -4,7 +4,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.ArrayList;
 import java.util.List;
 import com.example.addon.Tim;
-import com.example.addon.modules.RocketPilot;
+import com.example.addon.modules.movement.RocketPilot;
 
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.ColorSetting;

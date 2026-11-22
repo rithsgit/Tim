@@ -1,7 +1,7 @@
 package com.example.addon.hud;
 
 import com.example.addon.Tim;
-import com.example.addon.modules.Baromine;
+import com.example.addon.modules.exploration.Baromine;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.hud.HudElement;
 import meteordevelopment.meteorclient.systems.hud.HudElementInfo;

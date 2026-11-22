@@ -1,7 +1,7 @@
 package com.example.addon.hud;
 
 import com.example.addon.Tim;
-import com.example.addon.modules.Waypearl;
+import com.example.addon.modules.exploration.Waypearl;
 import java.util.List;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.ColorSetting;

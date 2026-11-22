@@ -1,6 +1,6 @@
 package com.example.addon.mixin;
 
-import com.example.addon.modules.Handmold;
+import com.example.addon.modules.visual.Handmold;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.client.render.GameRenderer;
 import net.minecraft.client.util.math.MatrixStack;

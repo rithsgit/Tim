@@ -5,7 +5,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 import com.example.addon.Tim;
-import com.example.addon.modules.NeighbourhoodWatch;
+import com.example.addon.modules.safety.NeighbourhoodWatch;
 import com.example.addon.utils.MinecraftCompat;
 
 import meteordevelopment.meteorclient.events.game.GameLeftEvent;

@@ -1,6 +1,6 @@
 package com.example.addon.mixin;
 
-import com.example.addon.modules.Illumood;
+import com.example.addon.modules.visual.Illumood;
 import net.minecraft.client.render.WorldRenderer;
 import net.minecraft.client.render.WeatherRendering;
 import org.spongepowered.asm.mixin.Mixin;

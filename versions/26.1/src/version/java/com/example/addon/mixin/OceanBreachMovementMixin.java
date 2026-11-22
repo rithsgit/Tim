@@ -1,6 +1,6 @@
 package com.example.addon.mixin;
 
-import com.example.addon.utils.OceanBreachMovementInput;
+import com.example.addon.utils.movement.OceanBreachMovementInput;
 import net.minecraft.client.player.ClientInput;
 import net.minecraft.world.phys.Vec2;
 import org.spongepowered.asm.mixin.Mixin;

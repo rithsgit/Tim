@@ -1,8 +1,8 @@
 package com.example.addon.mixin;
 
-import com.example.addon.modules.EightToOne;
-import com.example.addon.modules.Gatekeeper;
-import com.example.addon.modules.Tunnelers;
+import com.example.addon.modules.exploration.EightToOne;
+import com.example.addon.modules.exploration.Gatekeeper;
+import com.example.addon.modules.exploration.Tunnelers;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.client.multiplayer.ClientChunkCache;
 import net.minecraft.world.level.ChunkPos;

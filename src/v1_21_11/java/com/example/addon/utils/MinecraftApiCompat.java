@@ -25,6 +25,20 @@ public final class MinecraftApiCompat {
         return SharedConstants.getGameVersion().name();
     }
 
+    public static void beginIconGlow(DrawContext context) {}
+
+    public static void endIconGlow(DrawContext context) {
+        context.createNewRootLayer();
+    }
+
+    public static void beginSummaryMarker(DrawContext context) {
+        context.createNewRootLayer();
+    }
+
+    public static void endSummaryMarker(DrawContext context) {
+        context.createNewRootLayer();
+    }
+
     public static void drawScaledItem(DrawContext context, ItemStack stack, float x, float y, float scale) {
         context.getMatrices().pushMatrix();
         context.getMatrices().translate(x, y);

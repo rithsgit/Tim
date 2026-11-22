@@ -4,6 +4,7 @@
 
 ## Modules
 
+- Ahoy
 - Baromine
 - Chambers Assistant
 - City Assistant
@@ -45,15 +46,6 @@
 - Tweaker
 - Waypearl
 
-Threaturn ignores neutral mobs until they show a client-visible aggression
-signal, including when they are explicitly selected in its entity filter.
-With `only-hostiles` enabled, neutral mobs showing aggression count alongside
-monster spawn-group entities. Minecraft does not synchronize every mob's
-aggression or target to clients, so some provoked mobs may not be detected
-(including pandas and llamas), and `only-targeting-you` may not work reliably.
-An aggression signal can also reflect a mob attacking something other than the
-player. Named and owned pet exclusions still apply.
-
 ## HUDs
 
 - Baromine
@@ -87,9 +79,9 @@ settings control the image's size and transparency. `padding-horizontal` and
 To enable the optional HUD sound, add your OGG audio file as
 `src/main/resources/assets/tim/sounds/timmy.ogg`. The Sound settings let you
 choose a randomized seconds/minutes/hours interval or a daily in-game time, and
-adjust volume. Settings are organized into Appearance, Blink, Sound, and Sound
-Schedule groups. Sleep schedule mode plays the sound when Timmy wakes after a
-configurable real-time or in-game-tick sleep duration.
+adjust volume. Settings are organized into Appearance, Blink, Angry, Sound,
+Sound Schedule, and Day Dreamer groups. Sleep schedule mode plays the sound when
+Timmy wakes after a configurable real-time or in-game-tick sleep duration.
 
 The Timmy Icon HUD can also blink using a closed-eyes image at
 `src/main/resources/assets/tim/textures/hud/timmy-blink.png`. Match its aspect
@@ -99,32 +91,16 @@ and blink duration.
 When Timmy's sound plays, the HUD briefly displays the transparent
 `timmy-shout.png` image from the same folder.
 
-Angry expressions use transparent `timmy-angry-one.png` and
-`timmy-angry-two.png` images in the same folder. The Angry settings let you
-choose either expression or random selection, set random appearance intervals
-and display duration, and enable angry expressions when damage interrupts
-Sleep Mode.
+Angry expressions use the transparent `timmy-angry-one.png` image in the same
+folder. The Angry settings let you set random appearance intervals and display
+duration, and enable angry expressions when damage interrupts Sleep Mode. The
+separate `timmy-hello.png` wave image is available as a greeting asset.
 
-More modules and HUDs are planned.
-
-### Baromine
-
-The `baritone-mode` setting selects `Goto` (default) or `Mine` for the main
-target. In `Goto` mode, enable and configure Meteor's Nuker to break the desired
-blocks, excluding shulkers and ender chests used for deposits. With deepslate
-variants enabled, navigation alternates between the regular and deepslate
-target when restarting. `Mine` mode asks Baritone to mine both variants when
-enabled. Auto-mending always uses Baritone's `#mine` for XP.
-
-The Y-level safety limits stop the module if crossed; they do not constrain
-Baritone's `#goto` search. `Mine` mode also passes them to Baritone's mining
-settings.
-
-Combat pause only triggers for visible attacking mobs within three blocks. If
-combat remains unresolved for five seconds, navigation resumes and the pause
-has a ten-second cooldown. Auto deposit closes a full shulker, recovers it,
-and stops with a warning if recovery or transfer fails. If a final deposit
-doesn't fit in one shulker, Baromine attempts another available box.
+The optional Day Dreamer settings play `timmy-day-dreamer.ogg` after a
+configurable period without keyboard or mouse input. Timmy alternates between
+the two daydream frames until the sound finishes. Input stops the sequence
+immediately, and it plays only once until there is new activity. The idle timer
+runs only while Minecraft is focused and the HUD is active.
 
 ## Requirements
 
@@ -150,6 +126,18 @@ Each target compiles against the corresponding Meteor Client snapshot, so use a
 matching Meteor version at runtime. The 26.1 port uses a separate Mojang-named
 source tree and Gradle wrapper; changes to shared features may need to be
 ported to both source trees.
+
+### Source layout
+
+Modules are grouped by feature under `com.example.addon.modules`: `inventory`,
+`movement`, `exploration`, `safety`, `visual`, and `utility`. Dedicated
+commands use matching feature packages under `com.example.addon.commands`.
+Feature-specific utilities are grouped under `com.example.addon.utils` into
+`inventory`, `movement`, and `waypearl`; general and version-compatibility
+utilities remain in the parent package. Shared HUDs, mixins, and resources
+remain in their existing locations. The same package layout is used in both
+version trees; keep version-specific counterparts in sync when changing a
+feature.
 
 ### Setup
 

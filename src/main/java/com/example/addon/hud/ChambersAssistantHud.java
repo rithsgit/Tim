@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import com.example.addon.Tim;
-import com.example.addon.modules.ChambersAssistant;
+import com.example.addon.modules.exploration.ChambersAssistant;
 
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.ColorSetting;

@@ -1,9 +1,9 @@
 package com.example.addon.mixin;
 
-import com.example.addon.modules.Tweaker;
-import com.example.addon.modules.RocketPilot;
-import com.example.addon.utils.WaterEscapeNavigator;
-import com.example.addon.utils.OceanBreachMovementInput;
+import com.example.addon.modules.utility.Tweaker;
+import com.example.addon.modules.movement.RocketPilot;
+import com.example.addon.utils.movement.WaterEscapeNavigator;
+import com.example.addon.utils.movement.OceanBreachMovementInput;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.input.Input;

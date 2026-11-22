@@ -1,6 +1,6 @@
 package com.example.addon.utils;
 
-import com.example.addon.modules.Inventory101;
+import com.example.addon.modules.inventory.Inventory101;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.item.ItemStack;
 import net.minecraft.screen.slot.Slot;

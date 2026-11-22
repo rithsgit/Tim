@@ -1,6 +1,6 @@
 package com.example.addon.mixin;
 
-import com.example.addon.modules.SignScanner;
+import com.example.addon.modules.exploration.SignScanner;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
 import net.minecraft.world.level.block.entity.SignText;

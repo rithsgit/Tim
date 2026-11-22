@@ -1,8 +1,9 @@
 package com.example.addon.mixin;
 
-import com.example.addon.modules.DungeonAssistant;
-import com.example.addon.modules.Inventory101;
-import com.example.addon.modules.LootLens;
+import com.example.addon.modules.exploration.DungeonAssistant;
+import com.example.addon.modules.inventory.Inventory101;
+import com.example.addon.utils.inventory.IconGlowShape;
+import com.example.addon.modules.inventory.LootLens;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
@@ -58,15 +59,19 @@ public abstract class HandledScreenMixin extends Screen {
                 if (Inventory101.isShulker(stack)) {
                     ItemStack dominant = Inventory101.getDominantItem(stack);
                     if (!dominant.isEmpty()) {
-                        float scale = (float) inv101.getIconScale();
-                        float centerOffset = (16.0f * (1.0f - scale)) / 2.0f;
-
-                        com.example.addon.utils.MinecraftApiCompat.drawScaledItem(
+                        int[] bounds = {-1, -1, 17, 17};
+                        if (inv101.isIconGlowEnabled()) {
+                            for (Slot other : screen.getMenu().slots) {
+                                if (other != slot) IconGlowShape.clipBounds(bounds, other.x - slot.x, other.y - slot.y);
+                            }
+                        }
+                        inv101.renderSummaryIcon(
                             context,
+                            stack,
                             dominant,
-                            this.leftPos + slot.x + 1 + centerOffset,
-                            this.topPos + slot.y + 1 + centerOffset,
-                            scale
+                            this.leftPos + slot.x + inv101.getIconXOffset(),
+                            this.topPos + slot.y + inv101.getIconYOffset(),
+                            bounds[0], bounds[1], bounds[2], bounds[3]
                         );
                     }
                 }
@@ -107,8 +112,9 @@ public abstract class HandledScreenMixin extends Screen {
 
         if (inv101Active && (Object) this instanceof ShulkerBoxScreen) {
             int buttonIndex = 0;
+            boolean showDrop = inv101.canDropAll(screen);
             int buttonCount = 4 + (inv101.isRegearButtonEnabled() ? 1 : 0)
-                + (inv101.isReplenishButtonEnabled() ? 1 : 0);
+                + (inv101.isReplenishButtonEnabled() ? 1 : 0) + (showDrop ? 1 : 0);
 
             int btnSize = 18;
             int btnGap = 3;
@@ -152,10 +158,17 @@ public abstract class HandledScreenMixin extends Screen {
             }
 
             if (inv101.isReplenishButtonEnabled()) {
-                position = positions[buttonIndex];
+                position = positions[buttonIndex++];
                 this.addRenderableWidget(mouseOnly(Component.literal("R"),
                     btn -> inv101.startReplenishing(), position[0], position[1], btnSize, btnSize,
                     net.minecraft.client.gui.components.Tooltip.create(Component.literal("Replenish whitelisted items from shulker"))));
+            }
+
+            if (showDrop) {
+                position = positions[buttonIndex];
+                this.addRenderableWidget(mouseOnly(Component.literal("X"),
+                    btn -> inv101.dropAll(screen), position[0], position[1], btnSize, btnSize,
+                    net.minecraft.client.gui.components.Tooltip.create(Component.literal("Drop all items from this container"))));
             }
 
             return;
@@ -166,18 +179,31 @@ public abstract class HandledScreenMixin extends Screen {
         LootLens ll = Modules.get().get(LootLens.class);
         DungeonAssistant da = Modules.get().get(DungeonAssistant.class);
         boolean showStealDump = containerSlots > 0 && ((ll != null && ll.shouldShowStealDumpButtons()) || (da != null && da.isActive()));
-
-        if (showSort) {
-            int[][] positions = findButtonPositions(1, 30, 14, 0, 1);
-            int sortX = positions[0][0];
-            int sortY = showStealDump ? positions[0][1] + 16 : positions[0][1];
-            this.addRenderableWidget(mouseOnly(Component.literal("Sort"),
-                btn -> inv101.startSorting(), sortX, sortY, 30, 14,
-                net.minecraft.client.gui.components.Tooltip.create(Component.literal("Sort shulkers by colour"))));
-        }
+        boolean showDrop = inv101Active && containerSlots > 0 && inv101.canDropAll(screen);
+        int rows = (showStealDump ? 1 : 0) + (showSort ? 1 : 0) + (showDrop ? 1 : 0);
+        if (rows == 0) return;
+        int buttonW = (Object) this instanceof ContainerScreen ? 14 : 20;
+        int buttonH = buttonW;
+        int gap = buttonW == 14 ? 2 : 4;
+        int groupW = buttonW * 2 + gap;
+        int[][] positions = findButtonPositions(rows, groupW, buttonH, gap, 1);
+        int row = 0;
 
         if (showStealDump) {
-            addStealDumpButtons(screen, containerSlots);
+            addStealDumpButtons(screen, containerSlots, positions[row][0], positions[row][1], buttonW, buttonH, gap);
+            row++;
+        }
+        if (showSort) {
+            int[] position = positions[row++];
+            this.addRenderableWidget(mouseOnly(Component.literal("Sort"),
+                btn -> inv101.startSorting(), position[0], position[1], groupW, buttonH,
+                net.minecraft.client.gui.components.Tooltip.create(Component.literal("Sort shulkers by colour"))));
+        }
+        if (showDrop) {
+            int[] position = positions[row];
+            this.addRenderableWidget(mouseOnly(Component.literal("Drop"),
+                btn -> inv101.dropAll(screen), position[0], position[1], groupW, buttonH,
+                net.minecraft.client.gui.components.Tooltip.create(Component.literal("Drop all items from this container"))));
         }
     }
 
@@ -286,20 +312,8 @@ public abstract class HandledScreenMixin extends Screen {
     }
 
     @Unique
-    private void addStealDumpButtons(AbstractContainerScreen<?> screen, int containerSlots) {
-        int buttonW, buttonH, buttonGap;
-
-        if ((Object) this instanceof ContainerScreen) {
-            buttonW = 14;
-            buttonH = 14;
-            buttonGap = 2;
-        } else {
-            buttonW = 20;
-            buttonH = 20;
-            buttonGap = 4;
-        }
-        int[][] positions = findButtonPositions(2, buttonW, buttonH, buttonGap, 2);
-
+    private void addStealDumpButtons(AbstractContainerScreen<?> screen, int containerSlots,
+                                     int buttonX, int buttonY, int buttonW, int buttonH, int buttonGap) {
         this.addRenderableWidget(mouseOnly(Component.literal("S"),
             button -> {
                 for (int i = 0; i < containerSlots; i++) {
@@ -309,7 +323,7 @@ public abstract class HandledScreenMixin extends Screen {
                             ContainerInput.QUICK_MOVE, minecraft.player);
                     }
                 }
-            }, positions[0][0], positions[0][1], buttonW, buttonH,
+            }, buttonX, buttonY, buttonW, buttonH,
             net.minecraft.client.gui.components.Tooltip.create(Component.literal("Steal all items from container"))));
 
         this.addRenderableWidget(mouseOnly(Component.literal("D"),
@@ -320,7 +334,7 @@ public abstract class HandledScreenMixin extends Screen {
                         screen.getMenu().containerId, i, 0,
                         ContainerInput.QUICK_MOVE, minecraft.player);
                 }
-            }, positions[1][0], positions[1][1], buttonW, buttonH,
+            }, buttonX + buttonW + buttonGap, buttonY, buttonW, buttonH,
             net.minecraft.client.gui.components.Tooltip.create(Component.literal("Dump all inventory items into container"))));
     }
 }

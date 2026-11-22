@@ -24,6 +24,28 @@ public final class MinecraftApiCompat {
         return SharedConstants.getGameVersion().getName();
     }
 
+    public static void beginIconGlow(DrawContext context) {
+        context.getMatrices().push();
+        // Slot items render at z=250; the summary item is drawn above the glow.
+        context.getMatrices().translate(0, 0, 270.0F);
+    }
+
+    public static void endIconGlow(DrawContext context) {
+        context.draw();
+        context.getMatrices().pop();
+    }
+
+    public static void beginSummaryMarker(DrawContext context) {
+        context.draw();
+        context.getMatrices().push();
+        context.getMatrices().translate(0, 0, 500.0F);
+    }
+
+    public static void endSummaryMarker(DrawContext context) {
+        context.draw();
+        context.getMatrices().pop();
+    }
+
     public static void drawScaledItem(DrawContext context, ItemStack stack, float x, float y, float scale) {
         context.getMatrices().push();
         context.getMatrices().translate(x, y, 230.0F);

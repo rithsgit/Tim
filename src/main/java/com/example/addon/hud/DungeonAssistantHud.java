@@ -1,7 +1,7 @@
 package com.example.addon.hud;
 
 import com.example.addon.Tim;
-import com.example.addon.modules.DungeonAssistant;
+import com.example.addon.modules.exploration.DungeonAssistant;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.hud.HudElement;
 import meteordevelopment.meteorclient.systems.hud.HudElementInfo;

@@ -1,5 +1,6 @@
 package com.example.addon.hud;
 import com.example.addon.Tim;
+import com.example.addon.utils.PingTracker;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.ColorSetting;
 import meteordevelopment.meteorclient.settings.DoubleSetting;
@@ -13,7 +14,6 @@ import meteordevelopment.meteorclient.utils.render.color.Color;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.meteorclient.utils.world.TickRate;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.network.PlayerListEntry;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -404,12 +404,16 @@ public class StatisticsInformation extends HudElement {
             segs.add(new Segment(String.format("%.1f", tps), tpsColor));
         }
 
-        if (showPing.get() && mc.player != null && mc.getNetworkHandler() != null) {
-            PlayerListEntry entry = mc.getNetworkHandler().getPlayerListEntry(mc.player.getUuid());
-            if (entry != null) {
+        if (showPing.get() && mc.player != null) {
+            PingTracker.INSTANCE.request();
+            int ping = PingTracker.INSTANCE.getPing();
+            if (ping >= 0) {
                 if (!segs.isEmpty()) segs.add(new Segment(" | ", separatorColor.get()));
+                Color pingColor = ping > 250 ? new SettingColor(255, 60, 60, 255) :
+                                  ping > 150 ? new SettingColor(255, 200, 0, 255) :
+                                  valueColor.get();
                 segs.add(new Segment("Ping: ", labelColor.get()));
-                segs.add(new Segment(entry.getLatency() + "ms", valueColor.get()));
+                segs.add(new Segment(ping + "ms", pingColor));
             }
         }
         if (!segs.isEmpty()) lines.add(new Line(segs));

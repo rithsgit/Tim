@@ -1,7 +1,7 @@
 package com.example.addon.mixin;
 
-import com.example.addon.modules.ElytraAssistant;
-import com.example.addon.modules.RocketPilot;
+import com.example.addon.modules.movement.ElytraAssistant;
+import com.example.addon.modules.movement.RocketPilot;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.item.ItemStack;

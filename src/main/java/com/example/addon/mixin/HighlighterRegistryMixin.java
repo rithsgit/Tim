@@ -1,7 +1,7 @@
 package com.example.addon.mixin;
 
 import com.example.addon.hud.SkipperHud;
-import com.example.addon.modules.Skipper;
+import com.example.addon.modules.movement.Skipper;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;

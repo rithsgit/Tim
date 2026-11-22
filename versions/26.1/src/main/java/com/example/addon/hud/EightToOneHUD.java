@@ -1,7 +1,7 @@
 package com.example.addon.hud;
 
 import com.example.addon.Tim;
-import com.example.addon.modules.EightToOne;
+import com.example.addon.modules.exploration.EightToOne;
 
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.hud.HudElement;
@@ -162,7 +162,7 @@ public class EightToOneHUD extends HudElement {
     @Override
     public void render(HudRenderer renderer) {
         EightToOne tracker = Modules.get().get(EightToOne.class);
-        if (tracker == null || !tracker.isActive()) { setSize(0, 0); return; }
+        if (tracker == null) { setSize(0, 0); return; }
         if (!showPortalsInArea.get() && !showAnchorsInArea.get() && !showPortalsCreated.get()) { setSize(0, 0); return; }
 
         switch (layout.get()) {

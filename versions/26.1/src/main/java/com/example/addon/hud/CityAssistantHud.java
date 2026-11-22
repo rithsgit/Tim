@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import com.example.addon.Tim;
-import com.example.addon.modules.CityAssistant;
+import com.example.addon.modules.exploration.CityAssistant;
 
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.ColorSetting;

@@ -1,6 +1,6 @@
 package com.example.addon.mixin;
 
-import com.example.addon.modules.Handmold;
+import com.example.addon.modules.visual.Handmold;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 import meteordevelopment.meteorclient.systems.modules.Modules;

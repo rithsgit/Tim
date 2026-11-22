@@ -16,6 +16,7 @@ repositories {
 }
 
 sourceSets.main.java.srcDir 'src/version/java'
+sourceSets.test.java.srcDir '../../src/test/java'
 
 dependencies {
     minecraft 'com.mojang:minecraft:26.1'
@@ -24,6 +25,8 @@ dependencies {
     implementation files('libs/baritone-api-fabric-1.18.0.jar')
     compileOnly 'maven.modrinth:xaeros-world-map:fabric-26.1.2-1.47.2'
     compileOnly 'maven.modrinth:xaeroplus:2.37.2+fabric-26.1.2'
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
 java {
@@ -36,7 +39,12 @@ tasks.withType(JavaCompile).configureEach {
     options.release = 25
 }
 
+tasks.named('test') {
+    useJUnitPlatform()
+}
+
 processResources {
+    exclude 'assets/tim/sounds/*.mp3'
     inputs.property 'version', project.version
     from('../../src/main/resources') {
         include 'assets/**'

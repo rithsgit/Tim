@@ -1,6 +1,6 @@
 package com.example.addon.gui;
 
-import com.example.addon.modules.Waypearl;
+import com.example.addon.modules.exploration.Waypearl;
 import java.util.ArrayList;
 import java.util.List;
 import meteordevelopment.meteorclient.gui.GuiTheme;

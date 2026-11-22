@@ -1,6 +1,6 @@
 package com.example.addon.mixin;
 
-import com.example.addon.modules.Timethrottle;
+import com.example.addon.modules.utility.Timethrottle;
 import com.mojang.blaze3d.platform.FramerateLimitTracker;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.client.Minecraft;

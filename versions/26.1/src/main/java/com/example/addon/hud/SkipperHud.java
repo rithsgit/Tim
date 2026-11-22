@@ -3,7 +3,7 @@ package com.example.addon.hud;
 import java.util.List;
 import java.util.function.BiFunction;
 
-import com.example.addon.modules.Skipper;
+import com.example.addon.modules.movement.Skipper;
 
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.network.chat.Component;

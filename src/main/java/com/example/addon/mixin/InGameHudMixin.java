@@ -1,7 +1,7 @@
 package com.example.addon.mixin;
 
-import com.example.addon.modules.Illushine;
-import com.example.addon.modules.Inventory101;
+import com.example.addon.modules.visual.Illushine;
+import com.example.addon.modules.inventory.Inventory101;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
@@ -48,13 +48,13 @@ public class InGameHudMixin {
             if (Inventory101.isShulker(stack)) {
                 ItemStack dominant = Inventory101.getDominantItem(stack);
                 if (!dominant.isEmpty()) {
-                    float scale = (float) inv101.getIconScale();
                     int slotX = startX + i * 20 + 3;
                     int slotY = startY + 3;
-                    float centerOffset = (16.0f * (1.0f - scale)) / 2.0f;
 
-                    com.example.addon.utils.MinecraftApiCompat.drawScaledItem(
-                        context, dominant, slotX + centerOffset, slotY + centerOffset, scale
+                    inv101.renderSummaryIcon(
+                        context, stack, dominant,
+                        slotX + inv101.getIconXOffset(),
+                        slotY + inv101.getIconYOffset()
                     );
                 }
             }

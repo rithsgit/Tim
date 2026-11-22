@@ -1,6 +1,6 @@
 package com.example.addon.mixin;
 
-import com.example.addon.modules.PortalMaker;
+import com.example.addon.modules.exploration.PortalMaker;
 import com.example.addon.utils.MinecraftCompat;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.core.BlockPos;

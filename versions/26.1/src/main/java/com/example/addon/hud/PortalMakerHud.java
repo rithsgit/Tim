@@ -1,6 +1,6 @@
 package com.example.addon.hud;
 
-import com.example.addon.modules.PortalMaker;
+import com.example.addon.modules.exploration.PortalMaker;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;

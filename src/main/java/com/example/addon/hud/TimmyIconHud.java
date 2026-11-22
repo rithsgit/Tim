@@ -15,10 +15,14 @@ import meteordevelopment.meteorclient.utils.render.color.Color;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.sound.PositionedSoundInstance;
+import net.minecraft.client.sound.SoundInstance;
 import net.minecraft.sound.SoundEvent;
 import net.minecraft.util.Identifier;
 import net.minecraft.world.World;
+import org.lwjgl.glfw.GLFW;
 
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 
 public class TimmyIconHud extends HudElement {
@@ -26,7 +30,7 @@ public class TimmyIconHud extends HudElement {
         Tim.HUD_GROUP,
         "timmy-icon",
         "Timmy Icon",
-        "Displays Timmy with adjustable appearance, blinking, angry expressions, and a shout image when his sound plays.",
+        "Displays Timmy with adjustable appearance, expressions, sounds, and an idle daydream animation.",
         TimmyIconHud::new
     );
 
@@ -35,41 +39,29 @@ public class TimmyIconHud extends HudElement {
     private static final Identifier SHOUT_ICON = Identifier.of("tim", "textures/hud/timmy-shout.png");
     private static final Identifier BLINK_ICON = Identifier.of("tim", "textures/hud/timmy-blink.png");
     private static final Identifier ANGRY_ONE_ICON = Identifier.of("tim", "textures/hud/timmy-angry-one.png");
-    private static final Identifier ANGRY_TWO_ICON = Identifier.of("tim", "textures/hud/timmy-angry-two.png");
+    private static final Identifier DAY_DREAMER_ONE = Identifier.of("tim", "textures/hud/timmy-day-dreamer-1.png");
+    private static final Identifier DAY_DREAMER_TWO = Identifier.of("tim", "textures/hud/timmy-day-dreamer-2.png");
+    private static final Identifier DAY_DREAMER_FILE = Identifier.of("tim", "sounds/timmy-day-dreamer.ogg");
+    private static final SoundEvent DAY_DREAMER_SOUND = SoundEvent.of(Identifier.of("tim", "timmy-day-dreamer"));
     private static final Identifier SOUND = Identifier.of("tim", "timmy");
     private static final SoundEvent SOUND_EVENT = SoundEvent.of(SOUND);
     private static final Identifier SOUND_FILE = Identifier.of("tim", "sounds/timmy.ogg");
     private static final double BASE_HEIGHT = 64.0;
-    private static final double ICON_ASPECT_RATIO = 56.0 / 109.0;
-    private static final double SHOUT_ICON_ASPECT_RATIO = 56.0 / 83.0;
+    private static final double ICON_ASPECT_RATIO = 72.0 / 140.0;
     private static final long SHOUT_DURATION_NANOS = 1_500_000_000L;
+    private static volatile long lastUserInputNanos = System.nanoTime();
+    private static final Set<TimmyIconHud> activeDayDreamers = new HashSet<>();
 
     private final SettingGroup sgAppearance = settings.createGroup("Appearance");
     private final SettingGroup sgBlink = settings.createGroup("Blink");
     private final SettingGroup sgAngry = settings.createGroup("Angry");
     private final SettingGroup sgSound = settings.createGroup("Sound");
     private final SettingGroup sgSoundSchedule = settings.createGroup("Sound Schedule");
+    private final SettingGroup sgDayDream = settings.createGroup("Day Dreamer");
 
     public enum SoundSchedule { RandomInterval, InGameTime, Sleep }
     public enum TimeUnit { Seconds, Minutes, Hours }
     public enum SleepUnit { Seconds, Minutes, Hours, InGameTicks }
-    public enum AngryExpression {
-        OneFinger("One finger"),
-        TwoFingers("Two fingers"),
-        Random("Random");
-
-        private final String label;
-
-        AngryExpression(String label) {
-            this.label = label;
-        }
-
-        @Override
-        public String toString() {
-            return label;
-        }
-    }
-
     private final Setting<Double> iconScale = sgAppearance.add(new DoubleSetting.Builder()
         .name("icon-scale")
         .description("Scale of the icon.")
@@ -165,14 +157,6 @@ public class TimmyIconHud extends HudElement {
         .name("angry-expressions")
         .description("Show an angry image occasionally or when damage interrupts Sleep Mode.")
         .defaultValue(true)
-        .build()
-    );
-
-    private final Setting<AngryExpression> angryExpression = sgAngry.add(new EnumSetting.Builder<AngryExpression>()
-        .name("expression")
-        .description("Choose which angry image to show.")
-        .defaultValue(AngryExpression.Random)
-        .visible(angryExpressions::get)
         .build()
     );
 
@@ -294,6 +278,46 @@ public class TimmyIconHud extends HudElement {
         .build()
     );
 
+    private final Setting<Boolean> dayDreamEnabled = sgDayDream.add(new BoolSetting.Builder()
+        .name("day-dreamer")
+        .description("Play the daydream animation and sound once after a period without input.")
+        .defaultValue(false)
+        .build()
+    );
+
+    private final Setting<Integer> dayDreamDelay = sgDayDream.add(new IntSetting.Builder()
+        .name("idle-duration")
+        .description("How long to wait without keyboard or mouse input.")
+        .defaultValue(5)
+        .min(1)
+        .max(3600)
+        .sliderRange(1, 60)
+        .visible(dayDreamEnabled::get)
+        .build()
+    );
+
+    private final Setting<TimeUnit> dayDreamUnit = sgDayDream.add(new EnumSetting.Builder<TimeUnit>()
+        .name("idle-unit")
+        .description("Unit used for the idle duration.")
+        .defaultValue(TimeUnit.Minutes)
+        .visible(dayDreamEnabled::get)
+        .build()
+    );
+
+    private final Setting<Double> dayDreamVolume = sgDayDream.add(new DoubleSetting.Builder()
+        .name("volume")
+        .description("Volume of the daydream sound.")
+        .defaultValue(0.5)
+        .min(0.0)
+        .sliderRange(0.0, 1.0)
+        .visible(dayDreamEnabled::get)
+        .build()
+    );
+
+    private World dayDreamWorld;
+    private final DayDreamState dayDreamState = new DayDreamState();
+    private boolean dayDreamMissingResourceWarned;
+    private SoundInstance dayDreamSound;
     private long nextSoundNanos = -1;
     private long shoutingUntilNanos = -1;
     private long nextInGameTick = -1;
@@ -316,12 +340,33 @@ public class TimmyIconHud extends HudElement {
         super(INFO);
     }
 
+    public static void recordUserInput() {
+        lastUserInputNanos = System.nanoTime();
+        for (TimmyIconHud hud : Set.copyOf(activeDayDreamers)) {
+            hud.stopDayDreamSound();
+        }
+    }
+
+    @Override
+    public void toggle() {
+        super.toggle();
+        if (!isActive()) resetDayDream();
+    }
+
+    @Override
+    public void remove() {
+        resetDayDream();
+        super.remove();
+    }
+
     @Override
     public void render(HudRenderer renderer) {
+        long now = System.nanoTime();
+        boolean dayDreaming = updateDayDream(now);
         boolean angry = updateAngryState();
         boolean eyesClosed = !angry && isBlinking();
-        updateSoundSchedule(eyesClosed);
-        boolean shouting = System.nanoTime() < shoutingUntilNanos
+        if (!dayDreaming) updateSoundSchedule(eyesClosed);
+        boolean shouting = now < shoutingUntilNanos
             && mc.getResourceManager().getResource(SHOUT_ICON).isPresent();
 
         if (mc.getResourceManager().getResource(ICON).isEmpty()) {
@@ -336,7 +381,7 @@ public class TimmyIconHud extends HudElement {
         }
 
         double height = BASE_HEIGHT * iconScale.get();
-        double width = height * (shouting ? SHOUT_ICON_ASPECT_RATIO : ICON_ASPECT_RATIO);
+        double width = height * ICON_ASPECT_RATIO;
         double padH = paddingHorizontal.get();
         double padV = paddingVertical.get();
         double totalWidth = width + padH * 2;
@@ -348,14 +393,99 @@ public class TimmyIconHud extends HudElement {
         }
 
         int alpha = (int) Math.round(opacity.get() * 2.55);
-        Identifier texture = shouting ? SHOUT_ICON : angry ? activeAngryIcon : eyesClosed ? BLINK_ICON : ICON;
+        Identifier texture = dayDreaming
+            ? (dayDreamState.secondFrame(now) ? DAY_DREAMER_TWO : DAY_DREAMER_ONE)
+            : shouting ? SHOUT_ICON : angry ? activeAngryIcon : eyesClosed ? BLINK_ICON : ICON;
         renderer.texture(texture, x + padH, y + padV, width, height, new Color(255, 255, 255, alpha));
+    }
+
+    private boolean updateDayDream(long now) {
+        if (!dayDreamEnabled.get() || mc.player == null || mc.world == null || isInEditor()
+            || !mc.isWindowFocused()) {
+            resetDayDream();
+            return false;
+        }
+        if (mc.getResourceManager().getResource(DAY_DREAMER_FILE).isEmpty()
+            || mc.getResourceManager().getResource(DAY_DREAMER_ONE).isEmpty()
+            || mc.getResourceManager().getResource(DAY_DREAMER_TWO).isEmpty()) {
+            if (!dayDreamMissingResourceWarned) {
+                Tim.LOG.warn("Day Dreamer requires its sound and both image frames.");
+                dayDreamMissingResourceWarned = true;
+            }
+            resetDayDream();
+            return false;
+        }
+        dayDreamMissingResourceWarned = false;
+
+        if (dayDreamWorld != mc.world) {
+            resetDayDream();
+            dayDreamWorld = mc.world;
+            dayDreamState.reset(now, lastUserInputNanos);
+        }
+
+        long input = lastUserInputNanos;
+        if (dayDreamState.observeInput(now, input, isInputHeld())) {
+            stopDayDreamSound();
+            return false;
+        }
+
+        if (dayDreamSound != null) {
+            if (mc.getSoundManager().isPlaying(dayDreamSound)) return true;
+            dayDreamSound = null;
+            activeDayDreamers.remove(this);
+        }
+
+        long secondsPerUnit = switch (dayDreamUnit.get()) {
+            case Seconds -> 1L;
+            case Minutes -> 60L;
+            case Hours -> 3600L;
+        };
+        if (now >= shoutingUntilNanos
+            && dayDreamState.ready(now, dayDreamDelay.get() * secondsPerUnit * 1_000_000_000L)) {
+            dayDreamState.start(now);
+            dayDreamSound = PositionedSoundInstance.master(DAY_DREAMER_SOUND, 1.0f, dayDreamVolume.get().floatValue());
+            mc.getSoundManager().play(dayDreamSound);
+            activeDayDreamers.add(this);
+            return true;
+        }
+        return false;
+    }
+
+    private boolean isInputHeld() {
+        long window = mc.getWindow().getHandle();
+        for (int key = GLFW.GLFW_KEY_SPACE; key <= GLFW.GLFW_KEY_LAST; key++) {
+            if (!isValidKey(key)) continue;
+            if (GLFW.glfwGetKey(window, key) == GLFW.GLFW_PRESS) return true;
+        }
+        for (int button = 0; button <= GLFW.GLFW_MOUSE_BUTTON_LAST; button++) {
+            if (GLFW.glfwGetMouseButton(window, button) == GLFW.GLFW_PRESS) return true;
+        }
+        return false;
+    }
+
+    private static boolean isValidKey(int key) {
+        return key == 32 || key == 39 || key >= 44 && key <= 57 || key == 59 || key == 61
+            || key >= 65 && key <= 93 || key == 96 || key >= 161 && key <= 162
+            || key >= 256 && key <= 269 || key >= 280 && key <= 284
+            || key >= 290 && key <= 314 || key >= 320 && key <= 336 || key >= 340 && key <= 348;
+    }
+
+    private void stopDayDreamSound() {
+        if (dayDreamSound != null) {
+            mc.getSoundManager().stop(dayDreamSound);
+            dayDreamSound = null;
+        }
+        activeDayDreamers.remove(this);
+    }
+
+    private void resetDayDream() {
+        stopDayDreamSound();
+        dayDreamWorld = null;
     }
 
     private boolean updateAngryState() {
         if (mc.world == null || mc.player == null || !angryExpressions.get()
-            || mc.getResourceManager().getResource(ANGRY_ONE_ICON).isEmpty()
-            || mc.getResourceManager().getResource(ANGRY_TWO_ICON).isEmpty()) {
+            || mc.getResourceManager().getResource(ANGRY_ONE_ICON).isEmpty()) {
             resetAngryState();
             return false;
         }
@@ -400,11 +530,7 @@ public class TimmyIconHud extends HudElement {
     }
 
     private void showAngryExpression(long now) {
-        activeAngryIcon = switch (angryExpression.get()) {
-            case OneFinger -> ANGRY_ONE_ICON;
-            case TwoFingers -> ANGRY_TWO_ICON;
-            case Random -> ThreadLocalRandom.current().nextBoolean() ? ANGRY_ONE_ICON : ANGRY_TWO_ICON;
-        };
+        activeAngryIcon = ANGRY_ONE_ICON;
         angryUntilNanos = now + angryDuration.get() * 1_000_000_000L;
     }
 

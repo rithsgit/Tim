@@ -1,6 +1,6 @@
 package com.example.addon.mixin;
 
-import com.example.addon.modules.ThirdSight;
+import com.example.addon.modules.visual.ThirdSight;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.client.player.AbstractClientPlayer;
 import org.spongepowered.asm.mixin.Mixin;
