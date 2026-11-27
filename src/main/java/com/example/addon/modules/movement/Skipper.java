@@ -17,6 +17,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 import com.example.addon.Tim;
+import com.example.addon.modules.utility.Timethrottle;
 import com.example.addon.utils.XaeroMinimapWaypoints;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
@@ -43,6 +44,7 @@ import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.misc.Keybind;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
+import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.render.Camera;
@@ -376,6 +378,7 @@ public class Skipper extends Module {
     private int activePreviewValidationTicksRemaining;
     private int alternativePreviewValidationTicksRemaining;
     private int netherReentryTicksRemaining = 0;
+    private double compensatedTickBudget;
 
     // Pre-computed merged vertical column boxes per chunk for zero-allocation rendering
     private final Map<ChunkPos, List<Box>> lavaColumnBoxesByChunk = new ConcurrentHashMap<>();
@@ -429,7 +432,7 @@ public class Skipper extends Module {
     }
 
     // Mirrors the primary portal suggestion onto Xaero's Minimap as a temporary waypoint.
-    private void syncPreviewWaypoints() {
+    private void syncPreviewWaypoints(int elapsedTicks) {
         boolean enabled = xaeroWaypointPing.get() && isNether();
         previewWaypoints.entrySet().removeIf(entry -> {
             PreviewWaypoint waypoint = entry.getValue();
@@ -442,7 +445,7 @@ public class Skipper extends Module {
             boolean keep = enabled
                 && !completedPortalSkips.contains(entry.getKey())
                 && portalPreviews.isEmpty()
-                && ++waypoint.missingTicks <= WAYPOINT_LOST_GRACE_TICKS;
+                && (waypoint.missingTicks += elapsedTicks) <= WAYPOINT_LOST_GRACE_TICKS;
             if (keep) return false;
             XaeroMinimapWaypoints.remove(waypoint.handle());
             return true;
@@ -488,9 +491,22 @@ public class Skipper extends Module {
         activePreviewValidationTicksRemaining = 0;
         alternativePreviewValidationTicksRemaining = 0;
         netherReentryTicksRemaining = 0;
+        compensatedTickBudget = 0.0;
         lavaColumnBoxesByChunk.clear();
         scannedLavaChunks.clear();
         dirtyLavaChunks.clear();
+    }
+
+    private int consumeCompensatedTicks() {
+        Timethrottle timethrottle = Modules.get().get(Timethrottle.class);
+        double speed = timethrottle != null && timethrottle.isActive()
+            ? timethrottle.getCurrentSpeed() : 1.0;
+        if (Double.isNaN(speed) || Double.isInfinite(speed) || speed <= 0.0) speed = 1.0;
+
+        compensatedTickBudget += 1.0 / speed;
+        int elapsedTicks = (int) compensatedTickBudget;
+        compensatedTickBudget -= elapsedTicks;
+        return elapsedTicks;
     }
 
     public boolean isNativeXaeroMapCoexistence() {
@@ -648,8 +664,9 @@ public class Skipper extends Module {
     private void onTick(TickEvent.Post event) {
         if (mc.player == null || mc.world == null) return;
 
+        int elapsedTicks = consumeCompensatedTicks();
         updateDimension();
-        syncPreviewWaypoints();
+        syncPreviewWaypoints(elapsedTicks);
         if (!isNether()) return;
 
         if (mc.currentScreen == null && dismissNearestKey.get().isPressed()) {
@@ -659,15 +676,15 @@ public class Skipper extends Module {
         processPendingChunkScans();
 
         if (netherReentryTicksRemaining > 0) {
-            netherReentryTicksRemaining--;
+            netherReentryTicksRemaining = Math.max(0, netherReentryTicksRemaining - elapsedTicks);
             return;
         }
 
-        tickAlternativePortalPreviews();
+        tickAlternativePortalPreviews(elapsedTicks);
         detectCompletedPortalPreview();
 
         if (activePreviewValidationTicksRemaining > 0) {
-            activePreviewValidationTicksRemaining--;
+            activePreviewValidationTicksRemaining = Math.max(0, activePreviewValidationTicksRemaining - elapsedTicks);
         } else if (!portalPreviews.isEmpty()) {
             activePreviewValidationTicksRemaining = 10;
             validateActivePortalPreview();
@@ -716,12 +733,12 @@ public class Skipper extends Module {
         }
 
         if (portalSkipIdleTicksRemaining > 0) {
-            portalSkipIdleTicksRemaining--;
+            portalSkipIdleTicksRemaining = Math.max(0, portalSkipIdleTicksRemaining - elapsedTicks);
             return;
         }
 
         if (portalSkipSearchRetryTicksRemaining > 0) {
-            portalSkipSearchRetryTicksRemaining--;
+            portalSkipSearchRetryTicksRemaining = Math.max(0, portalSkipSearchRetryTicksRemaining - elapsedTicks);
             return;
         }
 
@@ -768,16 +785,16 @@ public class Skipper extends Module {
     // Portal Previews & Safety Evaluation
     // ═══════════════════════════════════════════════════════════════════════════
 
-    private void tickAlternativePortalPreviews() {
+    private void tickAlternativePortalPreviews(int elapsedTicks) {
         if (alternativePortalPreviews.isEmpty()) return;
 
         alternativePortalPreviews.replaceAll((key, timed) ->
-            new TimedPortalPreview(timed.preview(), timed.ticksRemaining() - 1));
+            new TimedPortalPreview(timed.preview(), timed.ticksRemaining() - elapsedTicks));
         alternativePortalPreviews.entrySet().removeIf(entry -> entry.getValue().ticksRemaining() <= 0);
 
         if (alternativePortalPreviews.isEmpty()) return;
         if (alternativePreviewValidationTicksRemaining > 0) {
-            alternativePreviewValidationTicksRemaining--;
+            alternativePreviewValidationTicksRemaining = Math.max(0, alternativePreviewValidationTicksRemaining - elapsedTicks);
             return;
         }
         alternativePreviewValidationTicksRemaining = 10;

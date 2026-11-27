@@ -178,7 +178,9 @@ public abstract class HandledScreenMixin extends Screen {
 
         LootLens ll = Modules.get().get(LootLens.class);
         DungeonAssistant da = Modules.get().get(DungeonAssistant.class);
-        boolean showStealDump = containerSlots > 0 && ((ll != null && ll.shouldShowStealDumpButtons()) || (da != null && da.isActive()));
+        boolean showStealDump = containerSlots > 0
+            && ((ll != null && ll.shouldShowStealDumpButtons())
+                || (da != null && da.shouldShowStealDumpButtons()));
         boolean showDrop = inv101Active && containerSlots > 0 && inv101.canDropAll(screen);
         int rows = (showStealDump ? 1 : 0) + (showSort ? 1 : 0) + (showDrop ? 1 : 0);
         if (rows == 0) return;
