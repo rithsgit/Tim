@@ -42,24 +42,38 @@ public final class XaeroMinimapWaypoints {
     public static Handle addTemporary(int x, int y, int z, String name, String initials, String colorName) {
         if (!isAvailable()) return null;
         try {
-            Object session = getCurrentSession.invoke(minimapModule);
-            if (session == null) return null;
-            Object world = getCurrentWorld.invoke(getWorldManager.invoke(session));
-            if (world == null) return null;
-            Object set = getCurrentWaypointSet.invoke(world);
-            if (set == null) return null;
-
-            double division = (double) getDimensionDivision.invoke(getDimensionHelper.invoke(session), world);
-            int worldX = (int) Math.floor(x * division);
-            int worldZ = (int) Math.floor(z * division);
-
-            Object color = Enum.valueOf(colorClass, colorName);
-            Object waypoint = waypointConstructor.newInstance(worldX, y, worldZ, name, initials, color, purposeNormal, true, true);
-            addWaypoint.invoke(set, waypoint);
-            return new Handle(set, waypoint);
+            return addTemporaryChecked(x, y, z, name, initials, colorName, true);
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    public static Handle addTemporaryChecked(int x, int y, int z, String name, String initials, String colorName,
+                                             boolean includeY) throws ReflectiveOperationException {
+        if (!isAvailable()) throw new IllegalStateException("Xaero's Minimap waypoint API is unavailable");
+        Object session = getCurrentSession.invoke(minimapModule);
+        if (session == null) throw new IllegalStateException("Xaero's Minimap session is unavailable");
+        Object manager = getWorldManager.invoke(session);
+        if (manager == null) throw new IllegalStateException("Xaero's Minimap world manager is unavailable");
+        Object world = getCurrentWorld.invoke(manager);
+        if (world == null) throw new IllegalStateException("Xaero's Minimap world is unavailable");
+        Object set = getCurrentWaypointSet.invoke(world);
+        if (set == null) throw new IllegalStateException("Xaero's Minimap waypoint set is unavailable");
+
+        Object helper = getDimensionHelper.invoke(session);
+        if (helper == null) throw new IllegalStateException("Xaero's Minimap dimension helper is unavailable");
+        double division = (double) getDimensionDivision.invoke(helper, world);
+        int worldX = (int) Math.floor(x * division);
+        int worldZ = (int) Math.floor(z * division);
+        Object color = Enum.valueOf(colorClass, colorName);
+        Object waypoint = waypointConstructor.newInstance(worldX, y, worldZ, name, initials, color, purposeNormal, true, includeY);
+        addWaypoint.invoke(set, waypoint);
+        return new Handle(set, waypoint);
+    }
+
+    public static void removeChecked(Handle handle) throws ReflectiveOperationException {
+        removeWaypoint.invoke(handle.waypointSet(), handle.waypoint());
     }
 
     public static void remove(Handle handle) {

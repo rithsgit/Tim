@@ -417,13 +417,6 @@ public class Baromine extends Module {
     );
 
     // --- SESSION ---
-    private final Setting<Boolean> antiAfk = sgSession.add(new BoolSetting.Builder()
-        .name("anti-afk")
-        .description("Periodically jumps and swings hand to prevent being kicked for AFK when stuck.")
-        .defaultValue(true)
-        .build()
-    );
-
     private final Setting<Boolean> enableMaxRuntime = sgSession.add(new BoolSetting.Builder()
         .name("enable-max-runtime")
         .description("Enables a maximum time limit before the module automatically turns off.")
@@ -527,7 +520,6 @@ public class Baromine extends Module {
     private long startTime = 0;
     private double startX = 0;
     private double startZ = 0;
-    private int antiAfkTickCounter = 0;
     private int jumpTicks = 0;
 
     private boolean shulkerRecoveryAttempted = false;
@@ -662,7 +654,6 @@ public class Baromine extends Module {
         lastServer = mc.getCurrentServer();
 
         startTime = System.currentTimeMillis();
-        antiAfkTickCounter = 0;
 
         safePosQueue.clear();
         wasPausedForPortalMaker = false;
@@ -681,7 +672,6 @@ public class Baromine extends Module {
     @Override
     public void onDeactivate() {
         isWaitingToReconnect = false;
-        antiAfkTickCounter = 0;
         jumpTicks = 0;
         isHandlingLava = false;
         lavaSafetyDelay = 0;
@@ -1008,22 +998,11 @@ public class Baromine extends Module {
         if (navigationRetryTicks > 0) navigationRetryTicks--;
         if (navigationRetryTicks == 0 && isBaritoneIdle()) updateBaritoneGoal();
 
-        if (antiAfk.get()) {
-            antiAfkTickCounter++;
-            if (antiAfkTickCounter >= 600) {
-                antiAfkTickCounter = 0;
-                if (isBaritoneIdle()) {
-                    jumpTicks = 10;
-                    mc.player.swing(InteractionHand.MAIN_HAND);
-                }
-            }
-
-            if (jumpTicks > 0) {
-                mc.options.keyJump.setDown(true);
-                jumpTicks--;
-            } else {
-                mc.options.keyJump.setDown(false);
-            }
+        if (jumpTicks > 0) {
+            mc.options.keyJump.setDown(true);
+            jumpTicks--;
+        } else {
+            mc.options.keyJump.setDown(false);
         }
 
         handleExcessDrop();

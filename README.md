@@ -9,6 +9,7 @@
 - Chambers Assistant
 - City Assistant
 - Datamine
+- Detonova
 - Dog Tag
 - Dungeon Assistant
 - Eight To One
@@ -49,6 +50,7 @@
 ## HUDs
 
 - Baromine
+- Detonova
 - Motance
 - Portal Stock
 - Chambers Assistant
@@ -93,8 +95,7 @@ When Timmy's sound plays, the HUD briefly displays the transparent
 
 Angry expressions use the transparent `timmy-angry-one.png` image in the same
 folder. The Angry settings let you set random appearance intervals and display
-duration, and enable angry expressions when damage interrupts Sleep Mode. The
-separate `timmy-hello.png` wave image is available as a greeting asset.
+duration, and enable angry expressions when damage interrupts Sleep Mode.
 
 The optional Day Dreamer settings play `timmy-day-dreamer.ogg` after a
 configurable period without keyboard or mouse input. Timmy alternates between

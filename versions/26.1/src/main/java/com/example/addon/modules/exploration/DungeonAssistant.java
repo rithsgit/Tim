@@ -260,13 +260,6 @@ public class DungeonAssistant extends Module {
         .visible(() -> renderMode.get() == RenderMode.PULSE).build()
     );
 
-    private final Setting<Boolean> stealDumpButtons = sgGeneral.add(new BoolSetting.Builder()
-        .name("steal-dump-buttons")
-        .description("Show steal and dump buttons on container screens.")
-        .defaultValue(true)
-        .build()
-    );
-
     // ═══════════════════════════════════════════════════════════════════════════
     // Settings — Beams
     // ═══════════════════════════════════════════════════════════════════════════
@@ -2194,10 +2187,6 @@ public class DungeonAssistant extends Module {
     // ═══════════════════════════════════════════════════════════════════════════
     // Public API
     // ═══════════════════════════════════════════════════════════════════════════
-
-    public boolean shouldShowStealDumpButtons() {
-        return isActive() && stealDumpButtons.get();
-    }
 
     public int getTotalTargets() {
         if (mc.player == null || mc.level == null) return 0;

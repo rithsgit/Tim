@@ -1,9 +1,7 @@
 package com.example.addon.mixin;
 
-import com.example.addon.modules.exploration.DungeonAssistant;
 import com.example.addon.modules.inventory.Inventory101;
 import com.example.addon.utils.inventory.IconGlowShape;
-import com.example.addon.modules.inventory.LootLens;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
@@ -176,11 +174,7 @@ public abstract class HandledScreenMixin extends Screen {
 
         boolean showSort = inv101Active && (Object) this instanceof GenericContainerScreen && inv101.isSortButtonEnabled();
 
-        LootLens ll = Modules.get().get(LootLens.class);
-        DungeonAssistant da = Modules.get().get(DungeonAssistant.class);
-        boolean showStealDump = containerSlots > 0
-            && ((ll != null && ll.shouldShowStealDumpButtons())
-                || (da != null && da.shouldShowStealDumpButtons()));
+        boolean showStealDump = containerSlots > 0 && inv101 != null && inv101.shouldShowStealDumpButtons();
         boolean showDrop = inv101Active && containerSlots > 0 && inv101.canDropAll(screen);
         int rows = (showStealDump ? 1 : 0) + (showSort ? 1 : 0) + (showDrop ? 1 : 0);
         if (rows == 0) return;

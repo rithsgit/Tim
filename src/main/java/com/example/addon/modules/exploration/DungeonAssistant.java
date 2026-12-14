@@ -49,7 +49,6 @@ import net.minecraft.entity.mob.MobEntity;
 import net.minecraft.entity.vehicle.ChestMinecartEntity;
 import net.minecraft.fluid.FluidState;
 import net.minecraft.fluid.Fluids;
-import net.minecraft.item.AxeItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.Items;
 import net.minecraft.registry.tag.ItemTags;
@@ -259,13 +258,6 @@ public class DungeonAssistant extends Module {
         .description("Peak alpha reached during the pulse.")
         .defaultValue(220).min(15).max(255).sliderMax(255)
         .visible(() -> renderMode.get() == RenderMode.PULSE).build()
-    );
-
-    private final Setting<Boolean> stealDumpButtons = sgGeneral.add(new BoolSetting.Builder()
-        .name("steal-dump-buttons")
-        .description("Show steal and dump buttons on container screens.")
-        .defaultValue(true)
-        .build()
     );
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -2195,10 +2187,6 @@ public class DungeonAssistant extends Module {
     // ═══════════════════════════════════════════════════════════════════════════
     // Public API
     // ═══════════════════════════════════════════════════════════════════════════
-
-    public boolean shouldShowStealDumpButtons() {
-        return isActive() && stealDumpButtons.get();
-    }
 
     public int getTotalTargets() {
         if (mc.player == null || mc.world == null) return 0;

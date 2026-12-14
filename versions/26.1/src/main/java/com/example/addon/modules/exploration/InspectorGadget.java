@@ -4,13 +4,23 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
+import java.io.IOException;
 
 import com.example.addon.Tim;
+import com.example.addon.utils.ContainerMemory;
+import com.example.addon.utils.ContainerOpenTracker;
 
+import meteordevelopment.meteorclient.MeteorClient;
+import meteordevelopment.meteorclient.events.game.OpenScreenEvent;
+import meteordevelopment.meteorclient.events.game.GameLeftEvent;
+import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
+import meteordevelopment.meteorclient.events.world.BlockUpdateEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.renderer.ShapeMode;
+import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.ColorSetting;
 import meteordevelopment.meteorclient.settings.DoubleSetting;
 import meteordevelopment.meteorclient.settings.EnumSetting;
@@ -24,11 +34,20 @@ import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraft.client.gui.screens.inventory.ContainerScreen;
+import net.minecraft.client.gui.screens.inventory.DispenserScreen;
+import net.minecraft.client.gui.screens.inventory.HopperScreen;
+import net.minecraft.client.gui.screens.inventory.FurnaceScreen;
+import net.minecraft.client.gui.screens.inventory.BlastFurnaceScreen;
+import net.minecraft.client.gui.screens.inventory.SmokerScreen;
+import net.minecraft.client.gui.screens.inventory.BrewingStandScreen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.sounds.SoundEvent;
+import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
+import net.minecraft.network.protocol.game.ServerboundInteractPacket;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
@@ -40,6 +59,8 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.level.storage.LevelResource;
+import net.fabricmc.loader.api.FabricLoader;
 import baritone.api.BaritoneAPI;
 import baritone.api.IBaritone;
 import baritone.api.behavior.IPathingBehavior;
@@ -110,7 +131,29 @@ public class InspectorGadget extends Module {
     }
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
+    private final SettingGroup sgMemory = settings.createGroup("Container Memory");
     private final SettingGroup sgVisuals = settings.createGroup("Visuals");
+
+    private final Setting<Boolean> skipRemembered = sgMemory.add(new BoolSetting.Builder()
+        .name("skip-remembered")
+        .description("Skip containers that have already been opened in this world.")
+        .defaultValue(false)
+        .build()
+    );
+
+    private final Setting<Keybind> clearMemoryKey = sgMemory.add(new KeybindSetting.Builder()
+        .name("clear-memory-key")
+        .description("Clear remembered containers in the current world and dimension.")
+        .defaultValue(Keybind.none())
+        .build()
+    );
+
+    private final Setting<SettingColor> rememberedColor = sgMemory.add(new ColorSetting.Builder()
+        .name("remembered-color")
+        .description("Highlight color for previously opened containers.")
+        .defaultValue(new SettingColor(100, 200, 255, 200))
+        .build()
+    );
 
     private final Setting<StorageTarget> targetStorage = sgGeneral.add(new EnumSetting.Builder<StorageTarget>()
         .name("target-storage")
@@ -265,7 +308,13 @@ public class InspectorGadget extends Module {
     private boolean wasStartPressed = false;
     private boolean wasClearPressed = false;
     private boolean wasPausePressed = false;
+    private boolean wasClearMemoryPressed = false;
     private boolean isPaused = false;
+
+    private final ContainerMemory memory = new ContainerMemory(FabricLoader.getInstance().getConfigDir()
+        .resolve("tim").resolve("inspector-gadget-containers.json"));
+    private boolean memoryAvailable = true;
+    private final MemoryTracker memoryTracker = new MemoryTracker();
 
     private BlockPos currentInteractTile = null;
     private BlockPos currentPathTarget = null;
@@ -275,6 +324,13 @@ public class InspectorGadget extends Module {
 
     public InspectorGadget() {
         super(Tim.CATEGORY, "inspector-gadget", "Walks a custom path of tiles to scan nearby storage blocks using Baritone.");
+        try {
+            memory.load();
+        } catch (IOException e) {
+            memoryAvailable = false;
+            Tim.LOG.error("Unable to load Inspector Gadget container memory; it will not be overwritten.", e);
+        }
+        MeteorClient.EVENT_BUS.subscribe(memoryTracker);
     }
 
     @Override
@@ -293,12 +349,14 @@ public class InspectorGadget extends Module {
         wasStartPressed = false;
         wasClearPressed = false;
         wasPausePressed = false;
+        wasClearMemoryPressed = false;
         isPaused = false;
 
         currentInteractTile = null;
         currentPathTarget = null;
 
         resetStats();
+        if (!memoryAvailable) error("Container memory could not be loaded; see the log.");
     }
 
     @Override
@@ -336,6 +394,17 @@ public class InspectorGadget extends Module {
     @EventHandler
     private void onTick(TickEvent.Pre event) {
         if (mc.player == null || mc.level == null) return;
+
+        boolean clearMemoryPressed = clearMemoryKey.get().isPressed();
+        if (clearMemoryPressed && !wasClearMemoryPressed) {
+            String world = worldKey();
+            if (!memoryAvailable || world == null) error("Container memory is unavailable in this world.");
+            else {
+                int removed = memory.clear(world, dimensionKey());
+                if (saveMemory()) info("Cleared %d remembered containers in this dimension.", removed);
+            }
+        }
+        wasClearMemoryPressed = clearMemoryPressed;
 
         if (currentState != ScanState.SETUP) {
             boolean pausePressed = pauseKey.get().isPressed();
@@ -516,7 +585,8 @@ public class InspectorGadget extends Module {
         Block block = mc.level.getBlockState(blockTarget).getBlock();
         StorageTarget storageFilter = targetStorage.get();
 
-        if ((!storageFilter.contains(block) && !isCopperChestBlock(block)) || visitedTargets.contains(blockTarget)) {
+        if ((!storageFilter.contains(block) && !isCopperChestBlock(block)) || visitedTargets.contains(blockTarget)
+            || (skipRemembered.get() && isRemembered(blockTarget))) {
             targetIndex++;
             return;
         }
@@ -762,9 +832,150 @@ public class InspectorGadget extends Module {
         }
     }
 
+    private String worldKey() {
+        if (mc.getSingleplayerServer() != null) {
+            return "singleplayer:" + mc.getSingleplayerServer().getWorldPath(LevelResource.ROOT).toAbsolutePath().normalize();
+        }
+        if (mc.getCurrentServer() != null) {
+            return "server:" + mc.getCurrentServer().ip.toLowerCase(Locale.ROOT);
+        }
+        return null;
+    }
+
+    private String dimensionKey() {
+        return mc.level.dimension().identifier().toString();
+    }
+
+    private ContainerMemory.Key memoryKey(String world, BlockPos pos) {
+        return new ContainerMemory.Key(world, dimensionKey(), pos.getX(), pos.getY(), pos.getZ());
+    }
+
+    private String blockId(BlockState state) {
+        return BuiltInRegistries.BLOCK.getKey(state.getBlock()).toString();
+    }
+
+    private boolean isRemembered(BlockPos pos) {
+        String world = worldKey();
+        return memoryAvailable && world != null
+            && memory.contains(memoryKey(world, pos), blockId(mc.level.getBlockState(pos)));
+    }
+
+    private boolean saveMemory() {
+        try {
+            memory.save();
+            return true;
+        } catch (IOException e) {
+            Tim.LOG.error("Unable to save Inspector Gadget container memory.", e);
+            if (isActive()) error("Could not save container memory; see the log.");
+            return false;
+        }
+    }
+
+    private enum ContainerKind { CHEST, DISPENSER, HOPPER, FURNACE, BLAST_FURNACE, SMOKER, BREWING }
+
+    private ContainerKind blockKind(Block block) {
+        if (block == Blocks.CHEST || block == Blocks.TRAPPED_CHEST || block == Blocks.BARREL || isCopperChestBlock(block)) return ContainerKind.CHEST;
+        if (block == Blocks.DISPENSER || block == Blocks.DROPPER) return ContainerKind.DISPENSER;
+        if (block == Blocks.HOPPER) return ContainerKind.HOPPER;
+        if (block == Blocks.FURNACE) return ContainerKind.FURNACE;
+        if (block == Blocks.BLAST_FURNACE) return ContainerKind.BLAST_FURNACE;
+        if (block == Blocks.SMOKER) return ContainerKind.SMOKER;
+        if (block == Blocks.BREWING_STAND) return ContainerKind.BREWING;
+        return null;
+    }
+
+    private ContainerKind screenKind(Object screen) {
+        if (screen instanceof ContainerScreen) return ContainerKind.CHEST;
+        if (screen instanceof DispenserScreen) return ContainerKind.DISPENSER;
+        if (screen instanceof HopperScreen) return ContainerKind.HOPPER;
+        if (screen instanceof FurnaceScreen) return ContainerKind.FURNACE;
+        if (screen instanceof BlastFurnaceScreen) return ContainerKind.BLAST_FURNACE;
+        if (screen instanceof SmokerScreen) return ContainerKind.SMOKER;
+        if (screen instanceof BrewingStandScreen) return ContainerKind.BREWING;
+        return null;
+    }
+
+    private final class MemoryTracker {
+        private final ContainerOpenTracker<ContainerKind> tracker = new ContainerOpenTracker<>();
+        private boolean warnedUnknownWorld;
+
+        @EventHandler
+        private void onGameLeft(GameLeftEvent event) {
+            tracker.clear();
+            warnedUnknownWorld = false;
+        }
+
+        @EventHandler
+        private void onInteraction(PacketEvent.Send event) {
+            if (mc.level == null || mc.screen != null || !memoryAvailable) return;
+            if (event.packet instanceof ServerboundUseItemOnPacket packet) {
+                BlockPos pos = packet.getHitResult().getBlockPos();
+                BlockState state = mc.level.getBlockState(pos);
+                String world = worldKey();
+                if (world == null) {
+                    tracker.clear();
+                    if (!warnedUnknownWorld && blockKind(state.getBlock()) != null) {
+                        Tim.LOG.warn("Inspector Gadget cannot identify this world; container memory is unavailable.");
+                        if (isActive()) warning("Cannot identify this world; container memory is unavailable.");
+                        warnedUnknownWorld = true;
+                    }
+                }
+                else tracker.interacted(memoryKey(world, pos), blockId(state), blockKind(state.getBlock()), System.nanoTime());
+            } else if (event.packet instanceof ServerboundInteractPacket) {
+                tracker.clear();
+            }
+        }
+
+        @EventHandler
+        private void onScreen(OpenScreenEvent event) {
+            ContainerMemory.Key pending = tracker.pendingKey();
+            if (mc.level == null || pending == null) {
+                tracker.clear();
+                return;
+            }
+            BlockPos pos = new BlockPos(pending.x(), pending.y(), pending.z());
+            ContainerMemory.Key confirmed = tracker.opened(worldKey(), dimensionKey(),
+                blockId(mc.level.getBlockState(pos)), screenKind(event.screen), System.nanoTime());
+            if (confirmed != null) {
+                rememberContainer(confirmed.world(), pos);
+                saveMemory();
+            }
+        }
+
+        @EventHandler
+        private void onBlockUpdate(BlockUpdateEvent event) {
+            if (!memoryAvailable || mc.level == null) return;
+            String world = worldKey();
+            if (world == null) return;
+            boolean changed = event.oldState.getBlock() != event.newState.getBlock();
+            if (!changed && event.oldState.hasProperty(BlockStateProperties.CHEST_TYPE) && event.newState.hasProperty(BlockStateProperties.CHEST_TYPE)) {
+                changed = event.oldState.getValue(BlockStateProperties.CHEST_TYPE) != event.newState.getValue(BlockStateProperties.CHEST_TYPE);
+            }
+            if (changed) {
+                ContainerMemory.Key key = memoryKey(world, event.pos);
+                if (key.equals(tracker.pendingKey())) tracker.clear();
+                if (memory.forget(key)) saveMemory();
+            }
+        }
+    }
+
+    private void rememberContainer(String world, BlockPos pos) {
+        BlockState state = mc.level.getBlockState(pos);
+        memory.remember(memoryKey(world, pos), blockId(state));
+        if (state.hasProperty(BlockStateProperties.CHEST_TYPE)) {
+            ChestType type = state.getValue(BlockStateProperties.CHEST_TYPE);
+            if (type != ChestType.SINGLE) {
+                Direction facing = state.getValue(BlockStateProperties.HORIZONTAL_FACING);
+                BlockPos other = pos.relative(type == ChestType.LEFT ? facing.getClockWise() : facing.getCounterClockWise());
+                BlockState otherState = mc.level.getBlockState(other);
+                if (otherState.getBlock() == state.getBlock()) memory.remember(memoryKey(world, other), blockId(otherState));
+            }
+        }
+    }
+
     @EventHandler
     private void onRender(Render3DEvent event) {
-        if (pathTiles.isEmpty() && localTargets.isEmpty()) return;
+        if (mc.level == null || mc.player == null) return;
 
         SettingColor pColor = pathColor.get();
         SettingColor cColor = highlightColor.get();
@@ -802,7 +1013,9 @@ public class InspectorGadget extends Module {
 
         if (currentState != ScanState.SETUP && !localTargets.isEmpty()) {
             for (BlockPos pos : localTargets) {
-                if (visitedTargets.contains(pos)) continue;
+                boolean remembered = isRemembered(pos);
+                if (visitedTargets.contains(pos) && !remembered) continue;
+                cColor = remembered ? rememberedColor.get() : highlightColor.get();
                 AABB box = new AABB(pos);
                 
                 if (mode == HighlightMode.GLOW) {
@@ -814,6 +1027,28 @@ public class InspectorGadget extends Module {
                     SettingColor lineC = withAlpha(cColor, spectralLineAlpha.get());
                     SettingColor fillC = withAlpha(cColor, spectralFillAlpha.get());
                     event.renderer.box(box, fillC, lineC, ShapeMode.Both, 0);
+                }
+            }
+
+            String world = worldKey();
+            if (!memoryAvailable || world == null) return;
+            String dimension = dimensionKey();
+            BlockPos playerPos = mc.player.blockPosition();
+            int range = tileScanRange.get();
+            for (ContainerMemory.Key key : memory.keys()) {
+                if (!key.world().equals(world) || !key.dimension().equals(dimension)) continue;
+                BlockPos pos = new BlockPos(key.x(), key.y(), key.z());
+                if (pos.distSqr(playerPos) > range * range || localTargets.contains(pos) || !isRemembered(pos)) continue;
+                AABB box = new AABB(pos);
+                SettingColor color = rememberedColor.get();
+                if (mode == HighlightMode.GLOW) {
+                    renderGlowLayers(event, box, color);
+                    event.renderer.box(box, withAlpha(color, 0), color, ShapeMode.Lines, 0);
+                } else if (mode == HighlightMode.PULSE) {
+                    renderPulseBox(event, box, color);
+                } else {
+                    event.renderer.box(box, withAlpha(color, spectralFillAlpha.get()),
+                        withAlpha(color, spectralLineAlpha.get()), ShapeMode.Both, 0);
                 }
             }
         }

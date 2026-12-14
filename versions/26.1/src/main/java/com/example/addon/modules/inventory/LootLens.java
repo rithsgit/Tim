@@ -86,8 +86,6 @@ public class LootLens extends Module {
 
     private final SettingGroup sgGeneral    = settings.getDefaultGroup();
     private final SettingGroup sgStorage    = settings.createGroup("Storage");
-    private final SettingGroup sgUtility    = settings.createGroup("Utility");
-    private final SettingGroup sgDecorative = settings.createGroup("Decorative");
     private final SettingGroup sgBeam       = settings.createGroup("Beam");
 
     private final Setting<Integer> range = sgGeneral.add(new IntSetting.Builder()
@@ -110,13 +108,6 @@ public class LootLens extends Module {
         .description("Ignore empty shulker items found inside containers.")
         .defaultValue(true)
         .onChanged(ignored -> refreshCheckedLoot())
-        .build()
-    );
-
-    private final Setting<Boolean> stealDumpButtons = sgGeneral.add(new BoolSetting.Builder()
-        .name("steal-dump-buttons")
-        .description("Show steal and dump buttons on container screens.")
-        .defaultValue(true)
         .build()
     );
 
@@ -302,30 +293,6 @@ public class LootLens extends Module {
         .defaultValue(new SettingColor(0, 255, 80, 255)).build()
     );
 
-    private final Setting<Boolean> scanUtility = sgUtility.add(new BoolSetting.Builder()
-        .name("utility-blocks")
-        .description("Detect utility containers: furnaces, blast furnaces, smokers, hoppers, dispensers, and droppers.")
-        .defaultValue(true)
-        .onChanged(v -> { if (!v) removeContainersOfType(StorageType.UTILITY); }).build()
-    );
-    private final Setting<SettingColor> utilityColor = sgUtility.add(new ColorSetting.Builder()
-        .name("utility-color")
-        .defaultValue(new SettingColor(150, 150, 150, 200))
-        .visible(scanUtility::get).build()
-    );
-
-    private final Setting<Boolean> scanDecorative = sgDecorative.add(new BoolSetting.Builder()
-        .name("decorative-blocks")
-        .description("Detect decorative containers: brewing stands, crafters, chiseled bookshelves, and decorated pots.")
-        .defaultValue(true)
-        .onChanged(v -> { if (!v) removeContainersOfType(StorageType.DECORATIVE); }).build()
-    );
-    private final Setting<SettingColor> decorativeColor = sgDecorative.add(new ColorSetting.Builder()
-        .name("decorative-color")
-        .defaultValue(new SettingColor(180, 100, 220, 200))
-        .visible(scanDecorative::get).build()
-    );
-
     public LootLens() {
         super(Tim.CATEGORY, "loot-lens", "Highlights storage containers confirmed to hold shulkers or custom items.");
         MeteorClient.EVENT_BUS.subscribe(new HudTracker());
@@ -505,7 +472,7 @@ public class LootLens extends Module {
 
     private boolean isImmediateHighlight(StorageType type) {
         return switch (type) {
-            case SHULKER_BOX, ENDER_CHEST, UTILITY, DECORATIVE -> true;
+            case SHULKER_BOX, ENDER_CHEST -> true;
             case CHEST, TRAPPED_CHEST, BARREL -> false;
         };
     }
@@ -619,15 +586,6 @@ public class LootLens extends Module {
         if (block == Blocks.BARREL        && scanBarrels.get())       return StorageType.BARREL;
         if (block == Blocks.ENDER_CHEST   && scanEnderChests.get())   return StorageType.ENDER_CHEST;
         if (block instanceof ShulkerBoxBlock && scanShulkerBoxes.get()) return StorageType.SHULKER_BOX;
-        if (scanUtility.get() && (block == Blocks.FURNACE
-                || block == Blocks.BLAST_FURNACE || block == Blocks.SMOKER
-                || block == Blocks.HOPPER
-                || block == Blocks.DISPENSER
-                || block == Blocks.DROPPER))                          return StorageType.UTILITY;
-        if (scanDecorative.get() && (block == Blocks.BREWING_STAND
-                || block == Blocks.CRAFTER
-                || block == Blocks.CHISELED_BOOKSHELF
-                || block == Blocks.DECORATED_POT))                    return StorageType.DECORATIVE;
         return null;
     }
 
@@ -727,7 +685,7 @@ public class LootLens extends Module {
                 event.renderer.box(renderBox, withAlpha(baseColor, 0), baseColor, ShapeMode.Lines, 0);
             }
 
-            boolean shouldBeam = type != StorageType.UTILITY && type != StorageType.DECORATIVE && type != StorageType.ENDER_CHEST;
+            boolean shouldBeam = type != StorageType.ENDER_CHEST;
 
             if (shouldBeam) {
                 SettingColor beamColor = (isPulse && pulseBeams.get()) ? pulseColor(baseColor) : baseColor;
@@ -913,11 +871,6 @@ public class LootLens extends Module {
             case BARREL         -> block == Blocks.BARREL;
             case SHULKER_BOX    -> block instanceof ShulkerBoxBlock;
             case ENDER_CHEST    -> block == Blocks.ENDER_CHEST;
-            case UTILITY        -> block == Blocks.FURNACE || block == Blocks.BLAST_FURNACE
-                                || block == Blocks.SMOKER  || block == Blocks.HOPPER
-                                || block == Blocks.DISPENSER || block == Blocks.DROPPER;
-            case DECORATIVE     -> block == Blocks.BREWING_STAND || block == Blocks.CRAFTER
-                                || block == Blocks.DECORATED_POT || block == Blocks.CHISELED_BOOKSHELF;
         };
     }
 
@@ -927,16 +880,10 @@ public class LootLens extends Module {
             case BARREL         -> barrelColor.get();
             case SHULKER_BOX    -> shulkerBoxColor.get();
             case ENDER_CHEST    -> enderChestColor.get();
-            case UTILITY        -> utilityColor.get();
-            case DECORATIVE     -> decorativeColor.get();
         };
     }
 
     public int getTotalContainers() { return containers.size(); }
-
-    public boolean shouldShowStealDumpButtons() {
-        return isActive() && stealDumpButtons.get();
-    }
 
     public int getDoubleChestCount() {
         if (mc.level == null) return 0;
@@ -980,8 +927,7 @@ public class LootLens extends Module {
     private record LootCounts(int all, int nonEmpty) {}
 
     private enum StorageType {
-        CHEST, TRAPPED_CHEST, BARREL, SHULKER_BOX, ENDER_CHEST,
-        UTILITY, DECORATIVE
+        CHEST, TRAPPED_CHEST, BARREL, SHULKER_BOX, ENDER_CHEST
     }
 
     private record BeamData(AABB box, SettingColor color) {}

@@ -2,7 +2,6 @@ package com.example.addon.modules.utility;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.Random;
 import java.util.Set;
 
 import com.example.addon.Tim;
@@ -355,11 +354,6 @@ public class ServerHealthcareSystem extends Module {
     private double  lastPlayerY         = Double.NaN;
     private boolean manualSwapRequested = false;
 
-    private int antiAfkTickCounter    = 0;
-    private int antiAfkNextSwingTicks = 0;
-    private int lastSwingDelayTicks   = -1;
-    private static final Random AFK_RANDOM = new Random();
-
     private static Method GET_SELECTED_SLOT_METHOD = null;
     private static Field  SELECTED_SLOT_FIELD      = null;
     private static boolean SLOT_REFLECTION_INIT    = false;
@@ -381,10 +375,6 @@ public class ServerHealthcareSystem extends Module {
             lastPlayerY = mc.player.getY();
         }
         resetState();
-
-        antiAfkTickCounter    = 0;
-        lastSwingDelayTicks   = -1;
-        antiAfkNextSwingTicks = generateAntiAfkDelay();
     }
 
     @Override
@@ -478,10 +468,6 @@ public class ServerHealthcareSystem extends Module {
         wasOnGround         = true;
         lastPlayerY         = mc.player != null ? mc.player.getY() : Double.NaN;
         manualSwapRequested = false;
-
-        antiAfkTickCounter    = 0;
-        antiAfkNextSwingTicks = 0;
-        lastSwingDelayTicks   = -1;
     }
 
     private void stopEating() {
@@ -532,8 +518,6 @@ public class ServerHealthcareSystem extends Module {
     private void onTick(TickEvent.Pre event) {
         if (mc.player == null || mc.level == null) return;
 
-        tickAntiAfk();
-
         switch (mode.get()) {
             case Default -> {
                 tickAutoTotem();
@@ -550,27 +534,6 @@ public class ServerHealthcareSystem extends Module {
                 tickHealthTracking();
             }
         }
-    }
-
-    private void tickAntiAfk() {
-        if (mc.player == null || mc.player.connection == null) return;
-
-        antiAfkTickCounter++;
-
-        if (antiAfkTickCounter >= antiAfkNextSwingTicks) {
-            mc.player.swing(InteractionHand.MAIN_HAND);
-            antiAfkTickCounter    = 0;
-            antiAfkNextSwingTicks = generateAntiAfkDelay();
-        }
-    }
-
-    private int generateAntiAfkDelay() {
-        int delay;
-        do {
-            delay = 200 + AFK_RANDOM.nextInt(501);
-        } while (delay == lastSwingDelayTicks);
-        lastSwingDelayTicks = delay;
-        return delay;
     }
 
     private void tickHealthTracking() {

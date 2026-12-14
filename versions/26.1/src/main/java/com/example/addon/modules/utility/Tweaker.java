@@ -41,6 +41,7 @@ import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.misc.Keybind;
 import meteordevelopment.meteorclient.utils.misc.input.KeyAction;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
+import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.orbit.EventHandler;
 import meteordevelopment.orbit.EventPriority;
 import net.minecraft.client.KeyMapping;
@@ -48,9 +49,11 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.client.gui.screens.recipebook.RecipeBookComponent;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
@@ -99,10 +102,16 @@ public class Tweaker extends MouseAwareModule {
         Sneak
     }
 
+    public enum PathMode {
+        Surface,
+        EnderChest
+    }
+
     private final SettingGroup sgSafeWalk = settings.createGroup("Safe Walk");
     private final SettingGroup sgAttackGuard = settings.createGroup("Attack Guard");
     private final SettingGroup sgTakeoff = settings.createGroup("Elytra Takeoff");
     private final SettingGroup sgPathfinding = settings.createGroup("Pathfinding");
+    private final SettingGroup sgAntiAfk = settings.createGroup("Anti-AFK");
 
     private final Setting<Boolean> inventoryMove = settings.getDefaultGroup().add(new BoolSetting.Builder()
         .name("inventory-move")
@@ -132,6 +141,30 @@ public class Tweaker extends MouseAwareModule {
         .build()
     );
 
+    private final Setting<Boolean> handsfree = settings.getDefaultGroup().add(new BoolSetting.Builder()
+        .name("handsfree")
+        .description("Keep attacking, mining and placing blocks from the free hand while eating or drinking. Lets Portal Maker and Server Healthcare System work together.")
+        .defaultValue(false)
+        .build()
+    );
+
+    private final Setting<Boolean> quickClose = settings.getDefaultGroup().add(new BoolSetting.Builder()
+        .name("quick-close")
+        .description("Close container screens when you move away from where you opened them. Pairs well with inventory-move.")
+        .defaultValue(false)
+        .build()
+    );
+
+    private final Setting<Double> quickCloseDistance = settings.getDefaultGroup().add(new DoubleSetting.Builder()
+        .name("quick-close-distance")
+        .description("Blocks you can move from where the container was opened before it closes.")
+        .defaultValue(3.0)
+        .range(1.0, 8.0)
+        .sliderRange(1.0, 8.0)
+        .visible(quickClose::get)
+        .build()
+    );
+
     private final Setting<Boolean> safeWalk = sgSafeWalk.add(displayName(new BoolSetting.Builder()
         .name("enabled")
         .description("Automatically sneak near edges while Tweaker is active.")
@@ -158,6 +191,24 @@ public class Tweaker extends MouseAwareModule {
         .defaultValue(0.25)
         .range(0.0, 0.29)
         .sliderRange(0.0, 0.29)
+        .build()
+    );
+
+    private final Setting<Boolean> sneakBridge = sgSafeWalk.add(new BoolSetting.Builder()
+        .name("sneak-bridge")
+        .description("While Safe Walk holds you at an edge, place the held block beyond it in the direction you are moving.")
+        .defaultValue(false)
+        .visible(safeWalk::get)
+        .build()
+    );
+
+    private final Setting<Integer> sneakBridgeDelay = sgSafeWalk.add(new IntSetting.Builder()
+        .name("sneak-bridge-delay")
+        .description("Ticks between bridge placements.")
+        .defaultValue(2)
+        .range(0, 10)
+        .sliderRange(0, 10)
+        .visible(() -> safeWalk.get() && sneakBridge.get())
         .build()
     );
 
@@ -288,16 +339,19 @@ public class Tweaker extends MouseAwareModule {
         .build()
     );
 
-    private final Setting<Keybind> surfacePathKey = sgPathfinding.add(displayName(new KeybindSetting.Builder()
-        .name("surface-path-start-cancel-key")
-        .description("Find and path to an Overworld surface, or stop Tweaker's current surface path.")
+    private final Setting<PathMode> pathMode = sgPathfinding.add(displayName(new EnumSetting.Builder<PathMode>()
+        .name("path-mode")
+        .description("Destination the path key walks to: the nearest Overworld surface or the nearest loaded ender chest.")
+        .defaultValue(PathMode.Surface)
+        .build(), "Path Mode")
+    );
+
+    private final Setting<Keybind> pathKey = sgPathfinding.add(displayName(new KeybindSetting.Builder()
+        .name("path-start-cancel-key")
+        .description("Start the selected path, or cancel Tweaker's current path.")
         .defaultValue(Keybind.none())
-        .action(() -> {
-            if (mc.screen != null || !mc.isWindowActive() || mc.level == null
-                || !mc.level.dimension().equals(Level.OVERWORLD)) return;
-            toggleSurfacePath();
-        })
-        .build(), "Surface (START/STOP)")
+        .action(this::onPathKey)
+        .build(), "Path (START/STOP)")
     );
 
     private final Setting<Integer> surfacePathRadius = sgPathfinding.add(displayName(new IntSetting.Builder()
@@ -306,17 +360,8 @@ public class Tweaker extends MouseAwareModule {
         .defaultValue(32)
         .range(4, 64)
         .sliderRange(4, 64)
+        .visible(() -> pathMode.get() == PathMode.Surface)
         .build(), "Surface Search Radius")
-    );
-
-    private final Setting<Keybind> enderChestPathKey = sgPathfinding.add(displayName(new KeybindSetting.Builder()
-        .name("ender-chest-path-start-cancel-key")
-        .description("Walk to the nearest loaded ender chest, or cancel the current ender chest path.")
-        .defaultValue(Keybind.none())
-        .action(() -> {
-            if (mc.screen == null && mc.isWindowActive()) toggleEnderChestPath();
-        })
-        .build(), "Ender Chest (START/STOP)")
     );
 
     private final Setting<Integer> enderChestPathRadius = sgPathfinding.add(displayName(new IntSetting.Builder()
@@ -325,6 +370,7 @@ public class Tweaker extends MouseAwareModule {
         .defaultValue(64)
         .range(4, 256)
         .sliderRange(4, 128)
+        .visible(() -> pathMode.get() == PathMode.EnderChest)
         .build(), "E-Chest Search Radius")
     );
 
@@ -335,8 +381,47 @@ public class Tweaker extends MouseAwareModule {
         .build(), "Allow Break/Placement")
     );
 
+    private final Setting<Boolean> antiAfk = sgAntiAfk.add(displayName(new BoolSetting.Builder()
+        .name("enabled")
+        .description("Periodically swings your hand so the server does not kick you for being AFK.")
+        .defaultValue(false)
+        .build(), "Anti-AFK")
+    );
+
+    private final Setting<Integer> antiAfkMinDelay = sgAntiAfk.add(new IntSetting.Builder()
+        .name("min-delay")
+        .description("Shortest time in ticks between anti-AFK actions.")
+        .defaultValue(200)
+        .range(20, 6000)
+        .sliderRange(20, 1200)
+        .visible(antiAfk::get)
+        .build()
+    );
+
+    private final Setting<Integer> antiAfkMaxDelay = sgAntiAfk.add(new IntSetting.Builder()
+        .name("max-delay")
+        .description("Longest time in ticks between anti-AFK actions.")
+        .defaultValue(700)
+        .range(20, 6000)
+        .sliderRange(20, 1200)
+        .visible(antiAfk::get)
+        .build()
+    );
+
+    private final Setting<Boolean> antiAfkJump = sgAntiAfk.add(new BoolSetting.Builder()
+        .name("jump")
+        .description("Also jump briefly while Baritone is not pathing.")
+        .defaultValue(false)
+        .visible(antiAfk::get)
+        .build()
+    );
+
     private boolean controllingKeys;
     private boolean airPlaceConsumed;
+    private final Random antiAfkRandom = new Random();
+    private int antiAfkTicks;
+    private int antiAfkDelay;
+    private int antiAfkJumpTicks;
     private boolean surfacePathWater;
     private boolean surfaceBreachRouting;
     private int surfaceBreachWait;
@@ -404,6 +489,11 @@ public class Tweaker extends MouseAwareModule {
     private int underwaterEscapeTop;
     private boolean underwaterEscapeAirWarned;
 
+    private int handsfreeUseCooldown;
+    private int sneakBridgeCooldown;
+    private AbstractContainerScreen<?> quickCloseScreen;
+    private Vec3 quickCloseOrigin;
+
     public Tweaker() {
         super(Tim.CATEGORY, "tweaker", "Small gameplay and quality-of-life tweaks.");
     }
@@ -421,7 +511,21 @@ public class Tweaker extends MouseAwareModule {
         SettingNameCompat.migrate(tag, "Surface Path", "start-cancel-key", "surface-path-start-cancel-key");
         SettingNameCompat.migrate(tag, "Ender Chest Path", "start-cancel-key", "ender-chest-path-start-cancel-key");
         PathSettingsMigration.migrate(tag);
+        SettingNameCompat.migrate(tag, "Pathfinding", "surface-path-start-cancel-key", "path-start-cancel-key");
         return super.fromTag(tag);
+    }
+
+    private void onPathKey() {
+        if (mc.screen != null || !mc.isWindowActive() || mc.level == null) return;
+        boolean enderChestActive = enderChestRecovery != null || (enderChestPath != null && enderChestPath.isActive());
+        boolean surfaceActive = surfaceWaterHandoff || waterNavigator != null || waterAscent != null
+            || !underwaterEscapeBlocks.isEmpty() || oceanBreach != null || (surfacePath != null && surfacePath.isActive());
+        // A running path is always cancelled by the same key, whichever mode is selected now.
+        if (enderChestActive || (!surfaceActive && pathMode.get() == PathMode.EnderChest)) {
+            toggleEnderChestPath();
+        } else if (mc.level.dimension().equals(Level.OVERWORLD)) {
+            toggleSurfacePath();
+        }
     }
 
     @Override
@@ -446,6 +550,10 @@ public class Tweaker extends MouseAwareModule {
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
+        if (handsfreeUseCooldown > 0) handsfreeUseCooldown--;
+        tickAntiAfk();
+        tickQuickClose();
+        tickSneakBridge();
         if (controllingKeys && !shouldControlKeys()) releaseKeys();
         if (!mc.options.keyUse.isDown()) airPlaceConsumed = false;
         tickTakeoff();
@@ -489,6 +597,126 @@ public class Tweaker extends MouseAwareModule {
         return true;
     }
 
+    private void tickAntiAfk() {
+        if (antiAfkJumpTicks > 0 && --antiAfkJumpTicks == 0) mc.options.keyJump.setDown(false);
+        if (!antiAfk.get() || mc.player == null) {
+            antiAfkTicks = 0;
+            antiAfkDelay = 0;
+            return;
+        }
+        if (antiAfkDelay == 0) antiAfkDelay = nextAntiAfkDelay();
+        if (++antiAfkTicks < antiAfkDelay) return;
+
+        antiAfkTicks = 0;
+        antiAfkDelay = nextAntiAfkDelay();
+        mc.player.swing(InteractionHand.MAIN_HAND);
+        if (antiAfkJump.get() && mc.screen == null && !baritonePathing()) {
+            mc.options.keyJump.setDown(true);
+            antiAfkJumpTicks = 10;
+        }
+    }
+
+    private int nextAntiAfkDelay() {
+        int min = antiAfkMinDelay.get();
+        return min + antiAfkRandom.nextInt(Math.max(min, antiAfkMaxDelay.get()) - min + 1);
+    }
+
+    private boolean baritonePathing() {
+        return BaritoneUtils.IS_AVAILABLE && BaritoneAPI.getProvider().getPrimaryBaritone().getPathingBehavior().isPathing();
+    }
+
+    private void tickQuickClose() {
+        if (quickClose.get() && mc.player != null && !mc.player.isPassenger()
+            && mc.screen instanceof AbstractContainerScreen<?> screen
+            && !(screen instanceof InventoryScreen) && !(screen instanceof CreativeModeInventoryScreen)) {
+            if (screen != quickCloseScreen) {
+                quickCloseScreen = screen;
+                quickCloseOrigin = mc.player.position();
+            } else if (mc.player.position().distanceToSqr(quickCloseOrigin) > quickCloseDistance.get() * quickCloseDistance.get()) {
+                mc.player.closeContainer();
+            }
+            return;
+        }
+        quickCloseScreen = null;
+        quickCloseOrigin = null;
+    }
+
+    private void tickSneakBridge() {
+        if (sneakBridgeCooldown > 0) {
+            sneakBridgeCooldown--;
+            return;
+        }
+        if (!sneakBridge.get() || mc.level == null || mc.player == null || mc.gameMode == null
+            || mc.screen != null || !mc.isWindowActive() || !shouldAutoSneak()) return;
+
+        InteractionHand hand;
+        if (mc.player.getMainHandItem().getItem() instanceof BlockItem) hand = InteractionHand.MAIN_HAND;
+        else if (mc.player.getOffhandItem().getItem() instanceof BlockItem) hand = InteractionHand.OFF_HAND;
+        else return;
+
+        double forward = (mc.options.keyUp.isDown() ? 1 : 0) - (mc.options.keyDown.isDown() ? 1 : 0);
+        double left = (mc.options.keyLeft.isDown() ? 1 : 0) - (mc.options.keyRight.isDown() ? 1 : 0);
+        if (forward == 0 && left == 0) return;
+        double yaw = Math.toRadians(mc.player.getYRot());
+        Direction direction = Direction.getApproximateNearest(
+            -Math.sin(yaw) * forward + Math.cos(yaw) * left, 0, Math.cos(yaw) * forward + Math.sin(yaw) * left);
+
+        BlockPos support = null;
+        double closest = Double.MAX_VALUE;
+        AABB box = mc.player.getBoundingBox();
+        int y = mc.player.blockPosition().getY() - 1;
+        for (int x = Mth.floor(box.minX); x <= Mth.floor(box.maxX); x++) {
+            for (int z = Mth.floor(box.minZ); z <= Mth.floor(box.maxZ); z++) {
+                BlockPos pos = new BlockPos(x, y, z);
+                if (!mc.level.getBlockState(pos).isCollisionShapeFullBlock(mc.level, pos)) continue;
+                double distance = pos.getCenter().distanceToSqr(mc.player.getX(), pos.getY() + 0.5, mc.player.getZ());
+                if (distance < closest) {
+                    closest = distance;
+                    support = pos;
+                }
+            }
+        }
+        if (support == null || !mc.level.getBlockState(support.relative(direction)).canBeReplaced()) return;
+
+        Vec3 hitPos = Vec3.atCenterOf(support).add(Vec3.atLowerCornerOf(direction.getUnitVec3i()).scale(0.5));
+        BlockHitResult hit = new BlockHitResult(hitPos, direction, support, false);
+        InteractionHand placeHand = hand;
+        Rotations.rotate(Rotations.getYaw(hitPos), Rotations.getPitch(hitPos), () -> {
+            if (mc.gameMode.useItemOn(mc.player, placeHand, hit).consumesAction()) mc.player.swing(placeHand);
+        });
+        sneakBridgeCooldown = sneakBridgeDelay.get();
+    }
+
+    public boolean handsfreeEnabled() {
+        return isActive() && handsfree.get();
+    }
+
+    public boolean handsfreeEating() {
+        return handsfreeEnabled() && mc.player != null && mc.gameMode != null
+            && mc.player.isUsingItem() && mc.player.getUseItem().has(DataComponents.CONSUMABLE);
+    }
+
+    // Held-use input only counts as handsfree while the use key is still down, so releasing it still cancels eating.
+    public boolean handsfreeInputActive() {
+        return handsfreeEating() && mc.options.keyUse.isDown();
+    }
+
+    public InteractionHand handsfreeFreeHand() {
+        return mc.player.getUsedItemHand() == InteractionHand.MAIN_HAND ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
+    }
+
+    public boolean handleHandsfreeUse() {
+        if (!handsfreeEating()) return false;
+        if (handsfreeUseCooldown > 0) return true;
+        handsfreeUseCooldown = 4;
+
+        InteractionHand hand = handsfreeFreeHand();
+        if (!(mc.player.getItemInHand(hand).getItem() instanceof BlockItem)
+            || !(mc.hitResult instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK) return true;
+        if (mc.gameMode.useItemOn(mc.player, hand, hit).consumesAction()) mc.player.swing(hand);
+        return true;
+    }
+
     @EventHandler
     private void onAirPlaceKeyRelease(KeyInputEvent event) {
         InputConstants.Key key = MeteorCompat.boundKey(mc.options.keyUse);
@@ -525,6 +753,13 @@ public class Tweaker extends MouseAwareModule {
 
     @Override
     public void onDeactivate() {
+        if (antiAfkJumpTicks > 0) mc.options.keyJump.setDown(false);
+        antiAfkJumpTicks = 0;
+        antiAfkTicks = 0;
+        antiAfkDelay = 0;
+        quickCloseScreen = null;
+        quickCloseOrigin = null;
+        sneakBridgeCooldown = 0;
         if (controllingKeys) releaseKeys();
         airPlaceConsumed = false;
         lastBlockedAttackMessage = 0;
@@ -1679,47 +1914,52 @@ public class Tweaker extends MouseAwareModule {
     }
 
     private void startTakeoff() {
+        startTakeoff(takeoffMode.get());
+    }
+
+    private boolean startTakeoff(TakeoffMode mode) {
         if (mc.player == null || mc.level == null || mc.gameMode == null) {
             warning("Elytra takeoff requires an active world.");
-            return;
+            return false;
         }
         if (waterNavigator != null || waterAscent != null || !underwaterEscapeBlocks.isEmpty() || oceanBreach != null || surfaceWaterHandoff || enderChestRecovery != null || (surfacePath != null && surfacePath.isActive()) || (enderChestPath != null && enderChestPath.isActive())) {
             warning("Elytra takeoff unavailable while a Tweaker path is active.");
-            return;
+            return false;
         }
         RocketPilot pilot = Modules.get().get(RocketPilot.class);
         if (pilot != null && pilot.isActive()) {
             warning("Elytra takeoff unavailable while Rocket Pilot is active.");
-            return;
+            return false;
         }
         if (!mc.player.isAlive() || !mc.player.onGround() || mc.player.isFallFlying() || mc.player.getAbilities().flying
             || mc.player.isPassenger() || mc.player.isInWater() || mc.player.isInLava()) {
             warning("Elytra takeoff requires a grounded player outside water, lava, and vehicles.");
-            return;
+            return false;
         }
-        if (takeoffMode.get() == TakeoffMode.TargetY && mc.player.getY() >= takeoffTargetY.get()) {
+        if (mode == TakeoffMode.TargetY && mc.player.getY() >= takeoffTargetY.get()) {
             warning("Elytra takeoff target Y must be above your current position.");
-            return;
+            return false;
         }
         if (!hasUsableTakeoffElytra()) {
             warning("Elytra takeoff requires a usable equipped elytra.");
-            return;
+            return false;
         }
         if (!hasTakeoffRocket()) {
             warning("Elytra takeoff requires a rocket in the hotbar or offhand.");
-            return;
+            return false;
         }
         AABB playerBox = mc.player.getBoundingBox();
         AABB clearance = new AABB(playerBox.minX, playerBox.maxY, playerBox.minZ,
             playerBox.maxX, playerBox.maxY + 2.0, playerBox.maxZ);
         if (mc.level.getBlockCollisions(mc.player, clearance).iterator().hasNext()) {
             warning("Elytra takeoff blocked: insufficient overhead clearance.");
-            return;
+            return false;
         }
         takeoffPlayer = mc.player;
         takeoffWorld = mc.level;
         activeTakeoffTargetY = takeoffTargetY.get();
-        activeTakeoffMode = takeoffMode.get();
+        activeTakeoffMode = mode;
+
         takeoffSequence = new ElytraTakeoffSequence();
         takeoffManualJump = mc.player.getAbilities().mayfly;
         takeoffTicks = 0;
@@ -1727,6 +1967,7 @@ public class Tweaker extends MouseAwareModule {
         if (activeTakeoffMode == TakeoffMode.TargetY)
             info("Elytra takeoff started toward target Y. Use the takeoff key to cancel.");
         else info("Elytra jump/glide started. Use the takeoff key to cancel.");
+        return true;
     }
 
     private void tickTakeoff() {
@@ -1751,9 +1992,12 @@ public class Tweaker extends MouseAwareModule {
             return;
         }
         RocketPilot pilot = Modules.get().get(RocketPilot.class);
-        if (mc.screen != null || !mc.isWindowActive() || mc.gameMode == null
-            || (pilot != null && pilot.isActive())) {
-            cancelTakeoff("Screen opened, focus lost, or another flight controller became active.");
+        if (!mc.isWindowActive() || mc.screen != null) {
+            cancelTakeoff("Screen opened or focus lost.");
+            return;
+        }
+        if (mc.gameMode == null || (pilot != null && pilot.isActive())) {
+            cancelTakeoff("Interaction manager unavailable or another flight controller became active.");
             return;
         }
         if (!mc.player.isAlive() || !hasUsableTakeoffElytra() || mc.player.isPassenger() || mc.player.getAbilities().flying
@@ -1771,7 +2015,8 @@ public class Tweaker extends MouseAwareModule {
             info("Elytra takeoff reached target Y. Flight control returned.");
             return;
         }
-        if (activeTakeoffMode.controlsPitch()) mc.player.setXRot(takeoffPitch.get().floatValue());
+        Float pitch = activeTakeoffMode.pitch(false, takeoffPitch.get().floatValue());
+        if (pitch != null) mc.player.setXRot(pitch);
         ElytraTakeoffSequence.Action action = takeoffSequence.tick(mc.player.onGround(), mc.player.isFallFlying());
         switch (action) {
             case Failed -> {
@@ -1841,6 +2086,7 @@ public class Tweaker extends MouseAwareModule {
 
     private void resetTakeoff() {
         takeoffSequence = null;
+
         takeoffManualJump = false;
         activeTakeoffMode = null;
         takeoffPlayer = null;
@@ -1863,7 +2109,8 @@ public class Tweaker extends MouseAwareModule {
     }
 
     public Boolean takeoffSneakOverride() {
-        if (!isActive() || !takeoffEnabled.get() || !mc.isWindowActive() || mc.screen != null
+        if (!isActive() || !takeoffEnabled.get()
+            || !mc.isWindowActive() || mc.screen != null
             || mc.player == null || mc.level == null) return null;
         if (takeoffSequence != null && mc.player == takeoffPlayer && mc.level == takeoffWorld) return false;
         if (takeoffSneakReleasePending && mc.player == takeoffSneakReleasePlayer
@@ -1872,7 +2119,8 @@ public class Tweaker extends MouseAwareModule {
     }
 
     public Boolean takeoffJumpOverride() {
-        if (!isActive() || !takeoffEnabled.get() || !mc.isWindowActive() || mc.screen != null
+        if (!isActive() || !takeoffEnabled.get()
+            || !mc.isWindowActive() || mc.screen != null
             || takeoffSequence == null || mc.player != takeoffPlayer || mc.level != takeoffWorld) return null;
         if (takeoffManualJump && takeoffSequence.phase() == ElytraTakeoffSequence.Phase.JumpPressed) return false;
         return takeoffSequence.jumpPressed();

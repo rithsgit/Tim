@@ -41,7 +41,6 @@ import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.World;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.ChunkSection;
-import net.minecraft.world.chunk.WorldChunk;
 
 /**
  * LavaMarker — standalone module highlighting fully-flowed lava falls in the Nether,

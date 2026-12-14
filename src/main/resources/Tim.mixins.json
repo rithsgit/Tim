@@ -48,6 +48,7 @@
     "ThirdSightCameraMixin",
     "TunnelersMixin",
     "TweakerGhostHandsMixin",
+    "TweakerHandsfreeMixin",
     "TweakerPortalMixin",
     "TweakerSafeWalkMixin",
     "TweakerSafeWalkInputMixin"

@@ -5,7 +5,6 @@ import com.example.addon.modules.exploration.Gatekeeper;
 import com.example.addon.modules.exploration.Tunnelers;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.client.world.ClientChunkManager;
-import net.minecraft.network.packet.s2c.play.ChunkData;
 import net.minecraft.world.chunk.WorldChunk;
 import net.minecraft.util.math.ChunkPos;
 import org.spongepowered.asm.mixin.Mixin;

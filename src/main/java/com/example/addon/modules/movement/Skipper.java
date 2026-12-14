@@ -81,6 +81,12 @@ public class Skipper extends Module {
         ERA_1_19_FRESH
     }
 
+    public static final class TrailDataException extends RuntimeException {
+        public TrailDataException(ReflectiveOperationException cause) {
+            super("Could not read XaeroPlus trail data", cause);
+        }
+    }
+
     public enum TrackingFocus {
         ALL,
         PURE_1_12,
@@ -149,6 +155,7 @@ public class Skipper extends Module {
     private static Method methodPaletteIsNewChunk;
     private static Method methodLiquidIsNewChunk;
     private static Method methodIsOldChunk;
+    private static Method methodIsOldChunkInverse;
     private static Method methodSetPortalRadius;
     private static Method methodSetSearchDelayTicks;
     private static Method methodGetHighlightsState;
@@ -951,6 +958,58 @@ public class Skipper extends Module {
         return computed;
     }
 
+    // The era of a chunk that belongs to a trail, or null. Skipper's own tracking focus is ignored so callers can choose their own.
+    public TrailEra trailEra(int chunkX, int chunkZ) {
+        if (mc.world == null) return null;
+        if (!isNether()) return xaeroTrailEra(chunkX, chunkZ);
+        TrailEra era = getChunkEra(ChunkPos.toLong(chunkX, chunkZ));
+        return era != TrailEra.ERA_1_19_TRAIL ? era : null;
+    }
+
+    public TrailEra xaeroTrailEra(int chunkX, int chunkZ) {
+        if (mc.world == null) return null;
+        boolean old = !mc.world.getRegistryKey().equals(World.END)
+            && externalTrailSignal(modOldChunks, methodIsOldChunk, chunkX, chunkZ);
+        boolean fresh = useXaeroPaletteNewChunks.get()
+            && externalTrailSignal(modPaletteNewChunks, methodPaletteIsNewChunk, chunkX, chunkZ);
+        if (old && fresh) return TrailEra.ERA_MIXED_1_12_TRAIL;
+        if (old) return TrailEra.ERA_1_12;
+        return fresh ? TrailEra.ERA_1_19_FRESH : null;
+    }
+
+    public static TrailEra followerTrailEra(TrailEra era, boolean modern) {
+        if (era == TrailEra.ERA_1_19_FRESH) return null;
+        if (era != null) return era;
+        return modern ? TrailEra.ERA_1_19_TRAIL : null;
+    }
+
+    public TrailEra xaeroFollowerTrailEra(int chunkX, int chunkZ) {
+        TrailEra era = xaeroTrailEra(chunkX, chunkZ);
+        boolean modern = era == null && externalTrailSignal(modOldChunks, methodIsOldChunkInverse, chunkX, chunkZ);
+        return followerTrailEra(era, modern);
+    }
+
+    public boolean externalOldTrailsAvailable() {
+        return methodIsOldChunk != null && isXaeroModuleEnabled(modOldChunks);
+    }
+
+    public boolean externalNewTrailsAvailable() {
+        return useXaeroPaletteNewChunks.get() && methodPaletteIsNewChunk != null && isXaeroModuleEnabled(modPaletteNewChunks);
+    }
+
+    public boolean externalModernTrailsAvailable() {
+        return externalOldTrailsAvailable() && methodIsOldChunkInverse != null;
+    }
+
+    private boolean externalTrailSignal(Object module, Method method, int chunkX, int chunkZ) {
+        if (method == null || !isXaeroModuleEnabled(module)) return false;
+        try {
+            return Boolean.TRUE.equals(method.invoke(module, chunkX, chunkZ, mc.world.getRegistryKey()));
+        } catch (ReflectiveOperationException e) {
+            throw new TrailDataException(e);
+        }
+    }
+
     public boolean shouldSkipEra(TrailEra era) {
         return switch (trackingFocus.get()) {
             case PURE_1_12 -> era != TrailEra.ERA_1_12 && era != TrailEra.ERA_MIXED_1_12_TRAIL;
@@ -1562,6 +1621,11 @@ public class Skipper extends Module {
             }
             if (modOldChunks != null) {
                 methodIsOldChunk = ocClass.getMethod("isOldChunk", int.class, int.class, RegistryKey.class);
+                try {
+                    methodIsOldChunkInverse = ocClass.getMethod("isOldChunkInverse", int.class, int.class, RegistryKey.class);
+                } catch (NoSuchMethodException e) {
+                    Tim.LOG.warn("XaeroPlus does not expose modern chunk signals", e);
+                }
             }
             if (modPortalSkipDetection != null) {
                 try {

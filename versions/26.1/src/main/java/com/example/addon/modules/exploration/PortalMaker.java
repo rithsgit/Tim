@@ -6,6 +6,8 @@ import java.util.List;
 import org.lwjgl.glfw.GLFW;
 
 import com.example.addon.Tim;
+import com.example.addon.modules.utility.ServerHealthcareSystem;
+import com.example.addon.modules.utility.Tweaker;
 
 import baritone.api.BaritoneAPI;
 import baritone.api.IBaritone;
@@ -24,6 +26,7 @@ import meteordevelopment.meteorclient.settings.KeybindSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.misc.Keybind;
 import meteordevelopment.meteorclient.utils.misc.input.Input;
 import meteordevelopment.meteorclient.utils.player.FindItemResult;
@@ -511,16 +514,13 @@ public class PortalMaker extends Module {
 
         if (placementIndex < portalFramePositions.size()) {
             if (mc.player.getInventory().isEmpty()) return;
+            if (eatingWithoutHandsfree()) return;
 
-            if (!mc.player.getMainHandItem().is(Items.OBSIDIAN)) {
+            InteractionHand placeHand = handsfreeHand();
+            if (!mc.player.getItemInHand(placeHand).is(Items.OBSIDIAN)) {
                 FindItemResult obsidian = InvUtils.find(Items.OBSIDIAN);
                 if (!obsidian.found()) { error("No obsidian found -> disabled."); toggle(); return; }
-                if (obsidian.isHotbar()) {
-                    InvUtils.swap(obsidian.slot(), false);
-                } else {
-                    InvUtils.move().from(obsidian.slot()).toHotbar(0);
-                    InvUtils.swap(0, false);
-                }
+                equipHand(obsidian, placeHand);
             }
 
             tickTimer++;
@@ -570,8 +570,8 @@ public class PortalMaker extends Module {
 
             final BlockHitResult finalHit = hit;
             Rotations.rotate(Rotations.getYaw(lookTarget), Rotations.getPitch(lookTarget), () -> {
-                mc.gameMode.useItemOn(mc.player, InteractionHand.MAIN_HAND, finalHit);
-                mc.player.swing(InteractionHand.MAIN_HAND);
+                mc.gameMode.useItemOn(mc.player, placeHand, finalHit);
+                mc.player.swing(placeHand);
             });
             placementIndex++;
             return;
@@ -821,8 +821,15 @@ public class PortalMaker extends Module {
     }
 
     private void lightPortal() {
-        if (portalFramePositions.isEmpty()) return;
-        if (!selectHotbarItem(Items.FLINT_AND_STEEL)) { warning("Cannot find flint & steel in hotbar."); return; }
+        if (portalFramePositions.isEmpty() || eatingWithoutHandsfree()) return;
+        InteractionHand lightHand = handsfreeHand();
+        if (lightHand == InteractionHand.MAIN_HAND) {
+            if (!selectHotbarItem(Items.FLINT_AND_STEEL)) { warning("Cannot find flint & steel in hotbar."); return; }
+        } else if (!mc.player.getItemInHand(lightHand).is(Items.FLINT_AND_STEEL)) {
+            FindItemResult flint = InvUtils.find(Items.FLINT_AND_STEEL);
+            if (!flint.found()) { warning("Cannot find flint & steel."); return; }
+            equipHand(flint, lightHand);
+        }
 
         BlockPos bottom1 = portalFramePositions.get(0);
         BlockPos bottom2 = portalFramePositions.get(1);
@@ -832,11 +839,39 @@ public class PortalMaker extends Module {
             if (getSafeBlockState(pos.above()).isAir()) {
                 Rotations.rotate(Rotations.getYaw(pos), Rotations.getPitch(pos), () -> {
                     BlockHitResult hit = new BlockHitResult(Vec3.atCenterOf(pos).add(0, 0.5, 0), Direction.UP, pos, false);
-                    mc.gameMode.useItemOn(mc.player, InteractionHand.MAIN_HAND, hit);
-                    mc.player.swing(InteractionHand.MAIN_HAND);
+                    mc.gameMode.useItemOn(mc.player, lightHand, hit);
+                    mc.player.swing(lightHand);
                 });
                 break;
             }
+        }
+    }
+
+    // Without Handsfree, swapping hand items would cancel the meal, so wait for it to finish.
+    private boolean eatingWithoutHandsfree() {
+        Tweaker tweaker = Modules.get().get(Tweaker.class);
+        if (tweaker != null && tweaker.handsfreeEnabled()) return false;
+        ServerHealthcareSystem healthcare = Modules.get().get(ServerHealthcareSystem.class);
+        return mc.player.isUsingItem() || (healthcare != null && healthcare.isActive() && healthcare.isEating());
+    }
+
+    // While Tweaker's Handsfree keeps the eating hand busy, items are placed from the free hand instead.
+    private InteractionHand handsfreeHand() {
+        Tweaker tweaker = Modules.get().get(Tweaker.class);
+        if (tweaker == null || !tweaker.handsfreeEnabled()) return InteractionHand.MAIN_HAND;
+        if (tweaker.handsfreeEating()) return tweaker.handsfreeFreeHand();
+        ServerHealthcareSystem healthcare = Modules.get().get(ServerHealthcareSystem.class);
+        return healthcare != null && healthcare.isActive() && healthcare.isEating() ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
+    }
+
+    private void equipHand(FindItemResult item, InteractionHand hand) {
+        if (hand == InteractionHand.OFF_HAND) {
+            InvUtils.move().from(item.slot()).toOffhand();
+        } else if (item.isHotbar()) {
+            InvUtils.swap(item.slot(), false);
+        } else {
+            InvUtils.move().from(item.slot()).toHotbar(0);
+            InvUtils.swap(0, false);
         }
     }
 

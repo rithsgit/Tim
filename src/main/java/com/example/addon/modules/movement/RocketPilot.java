@@ -8,6 +8,7 @@ import java.util.Set;
 
 import com.example.addon.Tim;
 import com.example.addon.utils.movement.ElytraTakeoffSequence;
+import com.example.addon.utils.movement.ScoutFlightSteering;
 
 import baritone.api.BaritoneAPI;
 import baritone.api.IBaritone;
@@ -80,6 +81,11 @@ public class RocketPilot extends Module {
     private int ebouncePx, ebouncePz, ebounceDx, ebounceDz;
     private int ebounceSlow, ebounceWarm, ebounceJump;
     private boolean ebouncePass, ebounceStarted;
+
+    private boolean inventoryTransferAllowed() {
+        return mc.player.currentScreenHandler == mc.player.playerScreenHandler
+            && mc.player.currentScreenHandler.getCursorStack().isEmpty();
+    }
 
     private final SettingGroup sgFlight       = settings.createGroup("Flight");
     private final SettingGroup sgPitch40      = settings.createGroup("Pitch40");
@@ -1009,11 +1015,13 @@ public class RocketPilot extends Module {
 
         if (takeoffTimer > 0) takeoffTimer--;
 
+
         if (disableOnLand.get() && mc.player.isOnGround() && !needsTakeoffRocket && takeoffTimer == 0) {
             info("Landed — disabling.");
             toggle();
             return;
         }
+
 
         boolean wantsToFly = !useTargetY.get() || mc.player.getY() < targetY.get();
         if (flightMode.get() == FlightMode.Pitch40 || flightMode.get() == FlightMode.AltitudeBounce) {
@@ -1363,7 +1371,8 @@ public class RocketPilot extends Module {
 
     public Boolean takeoffJumpOverride() {
         if (!isActive() || takeoffSequence == null || mc.player != takeoffPlayer
-            || mc.world != takeoffWorld || !mc.isWindowFocused() || mc.currentScreen != null) return null;
+            || mc.world != takeoffWorld
+            || !mc.isWindowFocused() || mc.currentScreen != null) return null;
         if (takeoffManualJump && takeoffSequence.phase() == ElytraTakeoffSequence.Phase.JumpPressed) return false;
         return takeoffSequence.jumpPressed();
     }
@@ -1578,22 +1587,18 @@ public class RocketPilot extends Module {
             }
 
             if (currentTarget != null) {
-                double dx = currentTarget.x - mc.player.getX();
-                double dz = currentTarget.z - mc.player.getZ();
-                float targetYaw  = (float) Math.toDegrees(Math.atan2(-dx, dz));
-                float currentYaw = mc.player.getYaw();
-                float diffYaw    = MathHelper.wrapDegrees(targetYaw - currentYaw);
-                float yawChange  = diffYaw * patternTurnSpeed.get().floatValue();
-                if (limitRotationSpeed.get()) {
-                    yawChange = MathHelper.clamp(yawChange,
-                        -maxRotationPerTick.get().floatValue(),
-                         maxRotationPerTick.get().floatValue());
-                }
-                mc.player.setYaw(currentYaw + yawChange);
+                steerTo(currentTarget.x, currentTarget.z);
             }
         } else {
             currentTarget = null;
         }
+    }
+
+    private void steerTo(double x, double z) {
+        double dx = x - mc.player.getX();
+        double dz = z - mc.player.getZ();
+        float maxTurn = limitRotationSpeed.get() ? maxRotationPerTick.get().floatValue() : Float.POSITIVE_INFINITY;
+        mc.player.setYaw(ScoutFlightSteering.yaw(mc.player.getYaw(), dx, dz, patternTurnSpeed.get().floatValue(), maxTurn));
     }
 
     private void calculateNextTarget() {
@@ -1940,6 +1945,7 @@ public class RocketPilot extends Module {
     }
 
     private void replenishRockets() {
+        if (!inventoryTransferAllowed()) return;
         for (int i = 0; i < 9; i++) {
             if (mc.player.getInventory().getStack(i).isOf(Items.FIREWORK_ROCKET)) return;
         }

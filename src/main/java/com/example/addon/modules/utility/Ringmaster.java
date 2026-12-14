@@ -51,7 +51,6 @@ public class Ringmaster extends Module {
     private static final double ARROW_SHAFT_HALF = 0.25;
     private static final double ARROW_HEAD_BASE_HALF = 0.4;
     private static final double CROWN_BASE_HEIGHT = 0.4;
-    private static final double CROWN_PEAK_HEIGHT = 0.6;
     private static final double LIGHTNING_WIDTH = 0.2;
     private static final double CLUB_CIRCLE_RADIUS = 0.3;
     private static final int SAFE_BOUND_MARGIN = 5;

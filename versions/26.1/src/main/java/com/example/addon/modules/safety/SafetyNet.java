@@ -528,6 +528,10 @@ public class SafetyNet extends Module {
         return true;
     }
 
+    public boolean monitoringCurrentDimension() {
+        return isActive() && mc.level != null && isInValidDimension();
+    }
+
     private int getEffectiveWarnY() {
         DimensionMode mode = dimension.get();
         boolean inEnd = mc.level.dimensionTypeRegistration().is(BuiltinDimensionTypes.END);
@@ -584,6 +588,7 @@ public class SafetyNet extends Module {
             + " §cis below safe threshold §e(" + targetDisconnectY + ")§c.");
 
         com.example.addon.utils.MinecraftApiCompat.disconnect(mc);
+        if (isActive()) toggle();
     }
 
     private void executeWarning(double playerY, int targetWarnY) {

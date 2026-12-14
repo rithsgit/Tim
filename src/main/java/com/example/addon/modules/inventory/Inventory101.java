@@ -550,6 +550,13 @@ public class Inventory101 extends Module {
         .build()
     );
 
+    private final Setting<Boolean> showStealDumpButtons = sgOrganizer.add(new BoolSetting.Builder()
+        .name("steal-dump-buttons")
+        .description("Show steal and dump buttons on container screens.")
+        .defaultValue(true)
+        .build()
+    );
+
     private final Setting<Boolean> shiftClickAll = sgOrganizer.add(new BoolSetting.Builder()
         .name("shift-click-all")
         .description("When shift-clicking an item, moves all items of the same type from that inventory.")
@@ -1009,6 +1016,8 @@ public class Inventory101 extends Module {
     }
 
     public boolean isSortButtonEnabled() { return showSortButton.get(); }
+
+    public boolean shouldShowStealDumpButtons() { return isActive() && showStealDumpButtons.get(); }
 
     public void startSorting() {
         if (isBusy()) return;

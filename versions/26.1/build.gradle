@@ -22,6 +22,7 @@ dependencies {
     minecraft 'com.mojang:minecraft:26.1'
     implementation 'net.fabricmc:fabric-loader:0.19.2'
     implementation 'meteordevelopment:meteor-client:26.1.2-SNAPSHOT'
+    compileOnly 'net.fabricmc.fabric-api:fabric-resource-loader-v1:2.0.9+d871b99e4c'
     implementation files('libs/baritone-api-fabric-1.18.0.jar')
     compileOnly 'maven.modrinth:xaeros-world-map:fabric-26.1.2-1.47.2'
     compileOnly 'maven.modrinth:xaeroplus:2.37.2+fabric-26.1.2'
