@@ -4,7 +4,26 @@ plugins {
 
 def rootProperties = new Properties()
 file('../../gradle.properties').withInputStream { rootProperties.load(it) }
-version = "${rootProperties.getProperty('mod_version')}+mc26.1"
+
+def minecraftVersion = providers.gradleProperty('minecraft_version').getOrElse('26.1')
+def targets = [
+    '26.1': [
+        compatibilityDir: 'src/version',
+        fabricLoader: '0.19.2',
+        meteorClient: '26.1.2-SNAPSHOT',
+        resourceLoader: '2.0.9+d871b99e4c',
+        baritoneJar: 'libs/baritone-api-fabric-1.18.0.jar',
+        xaeroWorldMap: 'fabric-26.1.2-1.47.2',
+        xaeroPlus: '2.37.2+fabric-26.1.2'
+    ]
+]
+def target = targets[minecraftVersion]
+if (target == null) {
+    throw new GradleException("Unsupported 26.x minecraft_version '${minecraftVersion}'. Supported versions: ${targets.keySet().join(', ')}")
+}
+
+layout.buildDirectory.set(layout.projectDirectory.dir("build/targets/${minecraftVersion}"))
+version = "${rootProperties.getProperty('mod_version')}+mc${minecraftVersion}"
 group = rootProperties.getProperty('maven_group')
 base.archivesName = rootProperties.getProperty('archives_base_name')
 
@@ -15,17 +34,19 @@ repositories {
     mavenCentral()
 }
 
-sourceSets.main.java.srcDir 'src/version/java'
+sourceSets.main.java.srcDir "${target.compatibilityDir}/java"
+sourceSets.main.java.srcDir '../../src/shared/java'
+sourceSets.main.resources.srcDir "${target.compatibilityDir}/resources"
 sourceSets.test.java.srcDir '../../src/test/java'
 
 dependencies {
-    minecraft 'com.mojang:minecraft:26.1'
-    implementation 'net.fabricmc:fabric-loader:0.19.2'
-    implementation 'meteordevelopment:meteor-client:26.1.2-SNAPSHOT'
-    compileOnly 'net.fabricmc.fabric-api:fabric-resource-loader-v1:2.0.9+d871b99e4c'
-    implementation files('libs/baritone-api-fabric-1.18.0.jar')
-    compileOnly 'maven.modrinth:xaeros-world-map:fabric-26.1.2-1.47.2'
-    compileOnly 'maven.modrinth:xaeroplus:2.37.2+fabric-26.1.2'
+    minecraft "com.mojang:minecraft:${minecraftVersion}"
+    implementation "net.fabricmc:fabric-loader:${target.fabricLoader}"
+    implementation "meteordevelopment:meteor-client:${target.meteorClient}"
+    compileOnly "net.fabricmc.fabric-api:fabric-resource-loader-v1:${target.resourceLoader}"
+    implementation files(target.baritoneJar)
+    compileOnly "maven.modrinth:xaeros-world-map:${target.xaeroWorldMap}"
+    compileOnly "maven.modrinth:xaeroplus:${target.xaeroPlus}"
     testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
@@ -46,17 +67,22 @@ tasks.named('test') {
 
 processResources {
     exclude 'assets/tim/sounds/*.mp3'
-    inputs.property 'version', project.version
+    inputs.properties(version: project.version, mc_version: minecraftVersion)
     from('../../src/main/resources') {
         include 'assets/**'
     }
     filesMatching('fabric.mod.json') {
-        expand(version: project.version, mc_version: '26.1')
+        expand(version: project.version, mc_version: minecraftVersion)
     }
 }
 
 jar {
+    destinationDirectory.set(layout.projectDirectory.dir('build/libs'))
     from('../../LICENSE') {
         rename { "${it}_${base.archivesName.get()}" }
     }
+}
+
+tasks.named('clean') {
+    delete tasks.named('jar').flatMap { it.archiveFile }
 }

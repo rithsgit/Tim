@@ -26,6 +26,9 @@ public class GatekeeperHUD extends HudElement {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final Setting<Double> textScale = HudAppearance.addTextScale(sgGeneral);
     private final Setting<Double> paddingScale = HudAppearance.addPaddingScale(sgGeneral);
+    private final SettingGroup sgVisibility = settings.createGroup("Visibility");
+    private final Setting<Boolean> hideEmpty = sgVisibility.add(new BoolSetting.Builder()
+        .name("hide-empty").description("Hide stats that have a count of 0.").defaultValue(false).build());
 
     public enum Layout { Inline, Stacked, StackedIcons }
 
@@ -59,8 +62,9 @@ public class GatekeeperHUD extends HudElement {
 
     private final Setting<Boolean> showAnomalousGateways = sgGeneral.add(new BoolSetting.Builder()
         .name("show-anomalous-gateways")
-        .description("Show the count of anomalous gateways.")
+        .description("Reserved for anomalous gateway tracking.")
         .defaultValue(true)
+        .visible(() -> false)
         .build()
     );
 
@@ -164,8 +168,13 @@ public class GatekeeperHUD extends HudElement {
     @Override
     public void render(HudRenderer renderer) {
         Gatekeeper tracker = Modules.get().get(Gatekeeper.class);
-        if (tracker == null || !tracker.isActive()) { setSize(0, 0); return; }
-        if (!showEndPortals.get() && !showEndGateways.get() && !showAnomalousGateways.get()) { setSize(0, 0); return; }
+        if (tracker == null || (!tracker.isActive() && !isInEditor())) { setSize(0, 0); return; }
+        if (isInEditor() && !showEndPortals.get() && !showEndGateways.get()) {
+            HudAppearance.Size size = HudAppearance.renderPlaceholder(renderer, x, y, scale.get(), textScale.get(),
+                paddingScale.get(), textShadow.get(), showBackground.get(), backgroundColor.get(), labelColor.get(), "Gatekeeper: no stats enabled");
+            setSize(size.width(), size.height());
+            return;
+        }
 
         switch (layout.get()) {
             case Inline       -> renderInline(renderer, tracker);
@@ -184,8 +193,10 @@ public class GatekeeperHUD extends HudElement {
 
         record Stat(String label, String value, ItemStack icon) {}
         List<Stat> segments = new ArrayList<>();
-        if (showEndPortals.get())         segments.add(new Stat("End Portals: ", String.valueOf(tracker.getTotalEndPortals()),    new ItemStack(Items.ENDER_EYE)));
-        if (showEndGateways.get())        segments.add(new Stat("Gateways: ",    String.valueOf(tracker.getTotalGateways()),       new ItemStack(Items.CHORUS_FLOWER)));
+        int portals = showEndPortals.get() ? tracker.getTotalEndPortals() : 0;
+        int gateways = showEndGateways.get() ? tracker.getTotalGateways() : 0;
+        if (HudVisibility.showCount(showEndPortals.get(), hideEmpty.get(), isInEditor(), portals)) segments.add(new Stat("End Portals: ", String.valueOf(portals), new ItemStack(Items.ENDER_EYE)));
+        if (HudVisibility.showCount(showEndGateways.get(), hideEmpty.get(), isInEditor(), gateways)) segments.add(new Stat("Gateways: ", String.valueOf(gateways), new ItemStack(Items.CHORUS_FLOWER)));
         if (segments.isEmpty()) { setSize(0, 0); return; }
 
         double totalW = 0, rowH = showIcon ? Math.max(lh, iconSz) : lh;
@@ -236,8 +247,10 @@ public class GatekeeperHUD extends HudElement {
 
         record Data(String label, String value, ItemStack icon) {}
         List<Data> stats = new ArrayList<>();
-        if (showEndPortals.get())        stats.add(new Data(showText ? "End Portals: " : "", String.valueOf(tracker.getTotalEndPortals()),    showIcon ? new ItemStack(Items.ENDER_EYE) : ItemStack.EMPTY));
-        if (showEndGateways.get())       stats.add(new Data(showText ? "Gateways: " : "",    String.valueOf(tracker.getTotalGateways()),       showIcon ? new ItemStack(Items.CHORUS_FLOWER) : ItemStack.EMPTY));
+        int portals = showEndPortals.get() ? tracker.getTotalEndPortals() : 0;
+        int gateways = showEndGateways.get() ? tracker.getTotalGateways() : 0;
+        if (HudVisibility.showCount(showEndPortals.get(), hideEmpty.get(), isInEditor(), portals)) stats.add(new Data(showText ? "End Portals: " : "", String.valueOf(portals), showIcon ? new ItemStack(Items.ENDER_EYE) : ItemStack.EMPTY));
+        if (HudVisibility.showCount(showEndGateways.get(), hideEmpty.get(), isInEditor(), gateways)) stats.add(new Data(showText ? "Gateways: " : "", String.valueOf(gateways), showIcon ? new ItemStack(Items.CHORUS_FLOWER) : ItemStack.EMPTY));
         if (stats.isEmpty()) { setSize(0, 0); return; }
 
         double maxRowW = 0;

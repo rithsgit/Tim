@@ -1,19 +1,22 @@
 package com.example.addon.modules.safety;
 
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 
 import com.example.addon.Tim;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import com.google.gson.JsonParser;
 
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -103,8 +106,8 @@ public class DogTag extends Module {
     // ═══════════════════════════════════════════════════════════════════════════
 
     private final Set<UUID>                 notified         = new HashSet<>();
-    private final Map<UUID, String>         ownerCache       = new ConcurrentHashMap<>();
-    private final Map<UUID, List<Runnable>> pendingCallbacks = new ConcurrentHashMap<>();
+    private final Map<UUID, String>         ownerCache       = new HashMap<>();
+    private final Map<UUID, List<Runnable>> pendingCallbacks = new HashMap<>();
     private int timer = 0;
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -220,29 +223,17 @@ public class DogTag extends Module {
         // 3. Queue callback & query Mojang API asynchronously for offline players
         Runnable printTask = () -> sendOwnerChat(mobType, customTag, ownerCache.getOrDefault(ownerUuid, ownerUuid.toString()), ownerUuid);
 
-        synchronized (pendingCallbacks) {
-            if (pendingCallbacks.containsKey(ownerUuid)) {
-                pendingCallbacks.get(ownerUuid).add(printTask);
-                return;
-            }
-            List<Runnable> list = new ArrayList<>();
-            list.add(printTask);
-            pendingCallbacks.put(ownerUuid, list);
-        }
+        List<Runnable> callbacks = pendingCallbacks.computeIfAbsent(ownerUuid, ignored -> new ArrayList<>());
+        callbacks.add(printTask);
+        if (callbacks.size() > 1) return;
 
-        CompletableFuture.runAsync(() -> {
-            String resolvedName = fetchMojangUsername(ownerUuid);
-            ownerCache.put(ownerUuid, resolvedName);
-
-            List<Runnable> callbacks;
-            synchronized (pendingCallbacks) {
-                callbacks = pendingCallbacks.remove(ownerUuid);
-            }
-
-            if (callbacks != null) {
-                mc.execute(() -> callbacks.forEach(Runnable::run));
-            }
-        });
+        CompletableFuture.supplyAsync(() -> fetchMojangUsername(ownerUuid)).whenCompleteAsync((name, failure) -> {
+            if (pendingCallbacks.get(ownerUuid) != callbacks) return;
+            pendingCallbacks.remove(ownerUuid);
+            if (failure != null) Tim.LOG.warn("Dog Tag lookup failed.", failure);
+            else name.ifPresent(value -> ownerCache.putIfAbsent(ownerUuid, value));
+            callbacks.forEach(Runnable::run);
+        }, mc);
     }
 
     private void sendOwnerChat(String mobType, String customTag, String ownerName, UUID ownerUuid) {
@@ -253,7 +244,7 @@ public class DogTag extends Module {
         info("Tamed %s (%s) | Owner: %s", mobType, customTag, ownerDisplay);
     }
 
-    private String fetchMojangUsername(UUID uuid) {
+    private Optional<String> fetchMojangUsername(UUID uuid) {
         try {
             String cleanUuid = uuid.toString().replace("-", "");
             URI uri = URI.create("https://sessionserver.mojang.com/session/minecraft/profile/" + cleanUuid);
@@ -262,15 +253,22 @@ public class DogTag extends Module {
             conn.setConnectTimeout(4000);
             conn.setReadTimeout(4000);
 
-            if (conn.getResponseCode() == 200) {
+            int status = conn.getResponseCode();
+            if (status == 200) {
                 try (InputStreamReader reader = new InputStreamReader(conn.getInputStream())) {
                     JsonObject json = JsonParser.parseReader(reader).getAsJsonObject();
-                    if (json.has("name")) {
-                        return json.get("name").getAsString();
+                    if (json.has("name") && json.get("name").isJsonPrimitive() && json.getAsJsonPrimitive("name").isString()) {
+                        String name = json.get("name").getAsString();
+                        if (!name.isBlank()) return Optional.of(name);
                     }
+                    Tim.LOG.warn("Dog Tag received a profile without a username.");
                 }
+            } else {
+                Tim.LOG.warn("Dog Tag profile lookup returned HTTP {}.", status);
             }
-        } catch (Exception ignored) {}
-        return uuid.toString();
+        } catch (IOException | JsonParseException | IllegalStateException e) {
+            Tim.LOG.warn("Dog Tag could not resolve an owner name.", e);
+        }
+        return Optional.empty();
     }
 }

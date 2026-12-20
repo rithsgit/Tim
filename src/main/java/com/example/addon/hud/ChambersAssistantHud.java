@@ -216,10 +216,11 @@ public class ChambersAssistantHud extends HudElement {
 
     @Override
     public void render(HudRenderer renderer) {
-        if (mc.player == null) { setSize(0, 0); return; }
+        boolean inEditor = isInEditor();
+        if (mc.player == null && !inEditor) { setSize(0, 0); return; }
 
         ChambersAssistant module = Modules.get().get(ChambersAssistant.class);
-        if (module == null || !module.isActive()) { setSize(0, 0); return; }
+        if (module == null || (!module.isActive() && !inEditor)) { setSize(0, 0); return; }
 
         List<ChamberStat> stats = module.getStats();
         boolean showText = displayMode.get() == DisplayMode.Vertical && labelMode.get() != LabelMode.Icon;
@@ -235,7 +236,10 @@ public class ChambersAssistantHud extends HudElement {
         if (showBreezes.get())         addStat(rows, stats.get(6), showText);
         if (showKeys.get())            addStat(rows, stats.get(7), showText);
 
-        if (rows.isEmpty()) { setSize(0, 0); return; }
+        if (rows.isEmpty()) {
+            if (!inEditor) { setSize(0, 0); return; }
+            rows.add(new StatRow(ItemStack.EMPTY, "", "Chambers Assistant: no stats enabled", valueColor.get()));
+        }
 
         if (displayMode.get() == DisplayMode.Flat) {
             renderFlat(renderer, rows);
@@ -245,7 +249,7 @@ public class ChambersAssistantHud extends HudElement {
     }
 
     private void addStat(List<StatRow> rows, ChamberStat stat, boolean showText) {
-        if (stat.count() == 0 && hideEmpty.get()) return;
+        if (!HudVisibility.showCount(true, hideEmpty.get(), isInEditor(), stat.count())) return;
 
         SettingColor col = switch (stat.severity()) {
             case Warning -> warningColor.get();

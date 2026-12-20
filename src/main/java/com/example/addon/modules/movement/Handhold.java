@@ -70,12 +70,12 @@ public class Handhold extends Module {
         .build()
     );
 
-    // Dynamic 1.21.11 setting (visible exclusively on 1.21.11, idles safely on 1.21.4)
+    // Keep saved values until flight variants are implemented.
     private final Setting<FlightVariant> flightVariant = sgGeneral.add(new EnumSetting.Builder<FlightVariant>()
         .name("flight-variant")
         .description("Select external flight integration style (None, Rocket Pilot, or Happy Ghast mode).")
         .defaultValue(FlightVariant.None)
-        .visible(() -> isVersion12111())
+        .visible(() -> false)
         .build()
     );
 
@@ -265,15 +265,6 @@ public class Handhold extends Module {
 
     public Handhold() {
         super(Tim.CATEGORY, "handhold", "Follow a player or lead with mutual safety disconnects.");
-    }
-
-    private static boolean isVersion12111() {
-        try {
-            String name = com.example.addon.utils.MinecraftApiCompat.gameVersionName();
-            return name != null && (name.contains("1.21.11") || name.contains("26."));
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     @Override

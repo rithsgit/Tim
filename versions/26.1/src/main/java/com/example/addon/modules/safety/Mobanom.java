@@ -340,7 +340,7 @@ public class Mobanom extends Module {
         notifiedEntities.clear();
         notifiedEndermites.clear();
         trackedWorld = null;
-        GlowingRegistry.clear();
+        GlowingRegistry.clear(Mobanom.class);
     }
 
     @Override
@@ -349,7 +349,7 @@ public class Mobanom extends Module {
         notifiedEntities.clear();
         notifiedEndermites.clear();
         trackedWorld = null;
-        GlowingRegistry.clear();
+        GlowingRegistry.clear(Mobanom.class);
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -372,7 +372,7 @@ public class Mobanom extends Module {
         }
 
         highlightedEntities.clear();
-        GlowingRegistry.clear();
+        GlowingRegistry.clear(Mobanom.class);
         notifiedEntities.removeIf(id -> mc.level.getEntity(id) == null);
         Set<Integer> currentEndermites = new HashSet<>();
 
@@ -400,7 +400,7 @@ public class Mobanom extends Module {
 
             if (spectral) {
                 SettingColor c = getColorForType(type);
-                GlowingRegistry.add(mob.getId(), (255 << 24) | (c.r << 16) | (c.g << 8) | c.b);
+                GlowingRegistry.add(Mobanom.class, mob.getId(), (255 << 24) | (c.r << 16) | (c.g << 8) | c.b);
             }
 
             if (!trackedEndermite && chatNotification.get() && notifiedEntities.add(mob.getId())) {

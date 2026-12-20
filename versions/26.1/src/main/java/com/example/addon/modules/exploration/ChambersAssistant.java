@@ -9,6 +9,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import com.example.addon.Tim;
+import com.example.addon.utils.StorageHighlights;
 import com.example.addon.hud.ChambersAssistantHud;
 import com.example.addon.utils.GlowingRegistry;
 
@@ -384,7 +385,7 @@ public class ChambersAssistant extends Module {
 
     private final Setting<List<Item>> vaultTriggerItems = sgAutomation.add(new ItemListSetting.Builder()
         .name("vault-trigger-items")
-        .description("Items required inside the vault to trigger automatic opening (e.g., Heavy Core, 1.21.11 Spears).")
+        .description("Items required inside the vault to trigger automatic opening, such as a Heavy Core.")
         .defaultValue(com.example.addon.utils.ItemLists.withoutMissingItems(
             Items.HEAVY_CORE,
             optItem("diamond_spear"), // 1.21.11+ (idles safely on 1.21.4)
@@ -491,7 +492,7 @@ public class ChambersAssistant extends Module {
         pendingVaultTicks = -1;
         lastKnownVaultItems.clear();
         successfullyOpenedVaults.clear();
-        GlowingRegistry.clear();
+        GlowingRegistry.clear(ChambersAssistant.class);
     }
 
     @Override
@@ -499,7 +500,7 @@ public class ChambersAssistant extends Module {
         if (previousDrinkSlot != -1 && mc.player != null) {
             mc.player.getInventory().setSelectedSlot(previousDrinkSlot);
         }
-        GlowingRegistry.clear();
+        GlowingRegistry.clear(ChambersAssistant.class);
         targets.clear();
         pendingVaultPos = null;
         pendingVaultTicks = -1;
@@ -543,14 +544,18 @@ public class ChambersAssistant extends Module {
             SettingColor color = getColor(type);
             if (color == null) continue;
 
-            if (isSpectral) {
-                event.renderer.box(renderBox, withAlpha(color, spectralBlockFillAlpha.get()), withAlpha(color, 0), ShapeMode.Sides, 0);
-            } else if (isPulse) {
-                renderPulseBox(event, renderBox, color);
-            } else {
-                renderGlowLayers(event, renderBox, color);
-                event.renderer.box(renderBox, withAlpha(color, 0), color, ShapeMode.Lines, 0);
-            }
+            java.util.function.Consumer<AABB> draw = box -> {
+                if (isSpectral) {
+                    event.renderer.box(box, withAlpha(color, spectralBlockFillAlpha.get()), withAlpha(color, 0), ShapeMode.Sides, 0);
+                } else if (isPulse) {
+                    renderPulseBox(event, box, color);
+                } else {
+                    renderGlowLayers(event, box, color);
+                    event.renderer.box(box, withAlpha(color, 0), color, ShapeMode.Lines, 0);
+                }
+            };
+            if (type == TargetType.CONTAINER) StorageHighlights.INSTANCE.highlight(pos, renderBox, StorageHighlights.GENERAL, "ChambersAssistant", draw);
+            else draw.accept(renderBox);
         }
 
         for (BlockPos pos : toRemove) {
@@ -739,7 +744,7 @@ public class ChambersAssistant extends Module {
             lastDimension = currDim;
             targets.clear();
             scannedChunks.clear();
-            GlowingRegistry.clear();
+            GlowingRegistry.clear(ChambersAssistant.class);
             return;
         }
 
@@ -748,6 +753,7 @@ public class ChambersAssistant extends Module {
         int centerChunkZ = playerPos.getZ() >> 4;
 
         cleanupDistantTargets(playerPos);
+        GlowingRegistry.clear(ChambersAssistant.class);
         scanBreezes();
         scanWindCharges();
         scanOminousItemFrames();
@@ -794,9 +800,9 @@ public class ChambersAssistant extends Module {
             currentIds.add(breeze.getId());
 
             if (renderMode.get() == RenderMode.SPECTRAL) {
-                GlowingRegistry.add(breeze.getId(), toArgb(breezeColor.get()));
+                GlowingRegistry.add(ChambersAssistant.class, breeze.getId(), toArgb(breezeColor.get()));
             } else {
-                GlowingRegistry.remove(breeze.getId());
+                GlowingRegistry.remove(ChambersAssistant.class, breeze.getId());
             }
 
             if (notifiedBreezes.add(breeze.getId())) {
@@ -817,7 +823,7 @@ public class ChambersAssistant extends Module {
         for (WindCharge charge : mc.level.getEntitiesOfClass(WindCharge.class, searchBox, e -> true)) {
             windChargeTargets.add(charge);
             if (renderMode.get() == RenderMode.SPECTRAL) {
-                GlowingRegistry.add(charge.getId(), toArgb(breezeColor.get()));
+                GlowingRegistry.add(ChambersAssistant.class, charge.getId(), toArgb(breezeColor.get()));
             }
         }
     }
@@ -833,7 +839,7 @@ public class ChambersAssistant extends Module {
             if (frame.isInvisible() && !frame.getItem().isEmpty()) {
                 itemFrameTargets.add(frame);
                 if (renderMode.get() == RenderMode.SPECTRAL) {
-                    GlowingRegistry.add(frame.getId(), toArgb(itemFrameColor.get()));
+                    GlowingRegistry.add(ChambersAssistant.class, frame.getId(), toArgb(itemFrameColor.get()));
                 }
             }
         }
@@ -851,7 +857,7 @@ public class ChambersAssistant extends Module {
             if (stackItem == Items.TRIAL_KEY || stackItem == Items.OMINOUS_TRIAL_KEY || stackItem == Items.OMINOUS_BOTTLE) {
                 trialItemTargets.add(item);
                 if (renderMode.get() == RenderMode.SPECTRAL) {
-                    GlowingRegistry.add(item.getId(), toArgb(trialItemColor.get()));
+                    GlowingRegistry.add(ChambersAssistant.class, item.getId(), toArgb(trialItemColor.get()));
                 }
             }
         }

@@ -390,6 +390,8 @@ public class RocketPilotHud extends HudElement {
         if (showStatus.get() && rp.isActive()) {
             RocketPilot.FlightPattern pat = rp.flightPattern.get();
             statusValue = (pat == RocketPilot.FlightPattern.Manual) ? rp.flightMode.get().toString() : pat.toString();
+            if (pat == RocketPilot.FlightPattern.AreaScout && rp.flightMode.get() != RocketPilot.FlightMode.Ebounce)
+                statusValue = rp.scoutStatus();
         }
         String statusLabel = "RocketPilot: ";
         double statusW = statusValue != null

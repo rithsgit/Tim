@@ -4,6 +4,8 @@ import meteordevelopment.meteorclient.settings.DoubleSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.hud.Hud;
+import meteordevelopment.meteorclient.systems.hud.HudRenderer;
+import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 
 final class HudAppearance {
     private HudAppearance() {
@@ -33,5 +35,20 @@ final class HudAppearance {
 
     static double textScale(double scale, double multiplier) {
         return (scale == -1 ? Hud.get().getTextScale() : scale) * multiplier;
+    }
+
+    record Size(double width, double height) {}
+
+    static Size renderPlaceholder(HudRenderer renderer, double x, double y, double scale, double textMultiplier,
+                                  double paddingMultiplier, boolean shadow, boolean background,
+                                  SettingColor backgroundColor, SettingColor textColor, String text) {
+        double fontScale = textScale(scale, textMultiplier);
+        double padX = 4 * scale * paddingMultiplier;
+        double padY = 2 * scale * paddingMultiplier;
+        double width = renderer.textWidth(text, shadow, fontScale) + padX * 2;
+        double height = renderer.textHeight(shadow, fontScale) + padY * 2;
+        if (background) renderer.quad(x, y, width, height, backgroundColor);
+        renderer.text(text, x + padX, y + padY, textColor, shadow, fontScale);
+        return new Size(width, height);
     }
 }

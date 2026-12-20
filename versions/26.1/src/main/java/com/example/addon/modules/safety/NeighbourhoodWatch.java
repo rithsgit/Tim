@@ -385,7 +385,7 @@ public class NeighbourhoodWatch extends Module {
 
         for (int id : activelyOutlined) {
             if (!newlyActive.contains(id) || !spectral) {
-                GlowingRegistry.remove(id);
+                GlowingRegistry.remove(NeighbourhoodWatch.class, id);
             }
         }
 
@@ -394,7 +394,7 @@ public class NeighbourhoodWatch extends Module {
 
         if (spectral) {
             for (Map.Entry<Integer, Integer> entry : spectralColors.entrySet()) {
-                GlowingRegistry.add(entry.getKey(), entry.getValue());
+                GlowingRegistry.add(NeighbourhoodWatch.class, entry.getKey(), entry.getValue());
             }
         }
 
@@ -408,7 +408,7 @@ public class NeighbourhoodWatch extends Module {
 
         if (trackPlayers.get() && highlightMode.get() == HighlightMode.Spectral) {
             for (Map.Entry<Integer, Integer> entry : spectralColors.entrySet()) {
-                GlowingRegistry.add(entry.getKey(), entry.getValue());
+                GlowingRegistry.add(NeighbourhoodWatch.class, entry.getKey(), entry.getValue());
             }
         }
 
@@ -709,10 +709,10 @@ public class NeighbourhoodWatch extends Module {
 
     private void clearAllOutlines() {
         for (int id : activelyOutlined) {
-            GlowingRegistry.remove(id);
+            GlowingRegistry.remove(NeighbourhoodWatch.class, id);
         }
         if (mc.player != null) {
-            GlowingRegistry.remove(mc.player.getId());
+            GlowingRegistry.remove(NeighbourhoodWatch.class, mc.player.getId());
         }
         activelyOutlined.clear();
         spectralColors.clear();

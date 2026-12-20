@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import com.example.addon.Tim;
+import com.example.addon.utils.StorageHighlights;
 import com.example.addon.hud.EndAssistantHud;
 import com.example.addon.mixin.EndGatewayBlockEntityAccessor;
 import com.example.addon.utils.GlowingRegistry;
@@ -423,7 +424,7 @@ public class Gatekeeper extends Module {
         drinkTimer = 0;
         previousDrinkSlot = -1;
         hasAlertedForCurrentScreen = false;
-        GlowingRegistry.clear();
+        GlowingRegistry.clear(Gatekeeper.class);
     }
 
     @Override
@@ -436,7 +437,7 @@ public class Gatekeeper extends Module {
                 mc.player.getInventory().setSelectedSlot(previousDrinkSlot);
             }
         }
-        GlowingRegistry.clear();
+        GlowingRegistry.clear(Gatekeeper.class);
         targets.clear();
     }
 
@@ -460,6 +461,7 @@ public class Gatekeeper extends Module {
             cleanupDistantPortals();
         }
 
+        GlowingRegistry.clear(Gatekeeper.class);
         if (enableEndAssistant.get()) {
             if (eaPerformSafetyChecks()) return;
             eaCheckForPlayers();
@@ -528,14 +530,16 @@ public class Gatekeeper extends Module {
                 SettingColor color = eaGetColor(type);
                 if (color == null) continue;
 
-                if (isSpectral) {
-                    event.renderer.box(renderBox, withAlpha(color, spectralFillAlpha.get()), withAlpha(color, 0), ShapeMode.Sides, 0);
-                } else if (isPulse) {
-                    renderPulseBox(event, renderBox, color);
-                } else {
-                    renderGlowLayers(event, renderBox, color);
-                    event.renderer.box(renderBox, withAlpha(color, 0), color, ShapeMode.Lines, 0);
-                }
+                StorageHighlights.INSTANCE.highlight(pos, renderBox, StorageHighlights.GENERAL, "Gatekeeper", box -> {
+                    if (isSpectral) {
+                        event.renderer.box(box, withAlpha(color, spectralFillAlpha.get()), withAlpha(color, 0), ShapeMode.Sides, 0);
+                    } else if (isPulse) {
+                        renderPulseBox(event, box, color);
+                    } else {
+                        renderGlowLayers(event, box, color);
+                        event.renderer.box(box, withAlpha(color, 0), color, ShapeMode.Lines, 0);
+                    }
+                });
             }
 
             for (BlockPos pos : toRemove) {
@@ -793,7 +797,7 @@ public class Gatekeeper extends Module {
             lastDimension = currDim;
             targets.clear();
             eaScannedChunks.clear();
-            GlowingRegistry.clear();
+            GlowingRegistry.clear(Gatekeeper.class);
             return;
         }
 
@@ -823,9 +827,9 @@ public class Gatekeeper extends Module {
                 currentIds.add(frame.getId());
 
                 if (renderMode.get() == RenderMode.SPECTRAL) {
-                    GlowingRegistry.add(frame.getId(), eaToArgb(elytraColor.get()));
+                    GlowingRegistry.add(Gatekeeper.class, frame.getId(), eaToArgb(elytraColor.get()));
                 } else {
-                    GlowingRegistry.remove(frame.getId());
+                    GlowingRegistry.remove(Gatekeeper.class, frame.getId());
                 }
 
                 if (notifiedElytras.add(frame.getId())) {
@@ -853,9 +857,9 @@ public class Gatekeeper extends Module {
             currentIds.add(shulker.getId());
 
             if (renderMode.get() == RenderMode.SPECTRAL) {
-                GlowingRegistry.add(shulker.getId(), eaToArgb(shulkerColor.get()));
+                GlowingRegistry.add(Gatekeeper.class, shulker.getId(), eaToArgb(shulkerColor.get()));
             } else {
-                GlowingRegistry.remove(shulker.getId());
+                GlowingRegistry.remove(Gatekeeper.class, shulker.getId());
             }
 
             if (notifiedShulkers.add(shulker.getId())) {
@@ -878,7 +882,7 @@ public class Gatekeeper extends Module {
         for (ShulkerBullet bullet : mc.level.getEntitiesOfClass(ShulkerBullet.class, searchBox, e -> true)) {
             bulletTargets.add(bullet);
             if (renderMode.get() == RenderMode.SPECTRAL) {
-                GlowingRegistry.add(bullet.getId(), eaToArgb(shulkerColor.get()));
+                GlowingRegistry.add(Gatekeeper.class, bullet.getId(), eaToArgb(shulkerColor.get()));
             }
         }
     }

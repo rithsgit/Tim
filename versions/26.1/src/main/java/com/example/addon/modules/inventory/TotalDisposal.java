@@ -5,7 +5,6 @@ import org.lwjgl.glfw.GLFW;
 import com.example.addon.Tim;
 
 import meteordevelopment.meteorclient.events.world.TickEvent;
-import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.EnumSetting;
 import meteordevelopment.meteorclient.settings.KeybindSetting;
 import meteordevelopment.meteorclient.settings.Setting;
@@ -14,6 +13,7 @@ import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.misc.Keybind;
 import meteordevelopment.meteorclient.utils.misc.input.Input;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
+import meteordevelopment.meteorclient.utils.player.SlotUtils;
 import meteordevelopment.orbit.EventHandler;
 
 public class TotalDisposal extends Module {
@@ -25,7 +25,7 @@ public class TotalDisposal extends Module {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
 
     private final Setting<Keybind> dropKey = sgGeneral.add(new KeybindSetting.Builder()
-        .name("drop-key").description("Key to drop the entire inventory.")
+        .name("drop-key").description("Key to drop the entire inventory, including armor and offhand.")
         .defaultValue(Keybind.none()).build());
 
     private final Setting<Keybind> killKey = sgGeneral.add(new KeybindSetting.Builder()
@@ -35,10 +35,6 @@ public class TotalDisposal extends Module {
     private final Setting<ModifierKey> modifier = sgGeneral.add(new EnumSetting.Builder<ModifierKey>()
         .name("modifier").description("The required modifier key that must be held.")
         .defaultValue(ModifierKey.Control).build());
-
-    private final Setting<Boolean> dropEverything = sgGeneral.add(new BoolSetting.Builder()
-        .name("drop-everything").description("Drops all items including armor and offhand.")
-        .defaultValue(true).build());
 
     private boolean wasDropPressed = false;
     private boolean wasKillPressed = false;
@@ -75,12 +71,13 @@ public class TotalDisposal extends Module {
     }
 
     private void executeDrop() {
-        if (dropEverything.get()) {
-            for (int i = 0; i <= 40; i++) {
-                InvUtils.drop().slot(i);
-            }
-            info("Inventory dropped.");
+        if (mc.player == null || mc.player.containerMenu != mc.player.inventoryMenu) {
+            error("Cannot drop items while another inventory is open.");
+            return;
         }
+        for (int i = 0; i <= SlotUtils.ARMOR_END; i++) InvUtils.drop().slot(i);
+        InvUtils.drop().slotOffhand();
+        info("Inventory dropped.");
     }
 
     private void executeKill() {

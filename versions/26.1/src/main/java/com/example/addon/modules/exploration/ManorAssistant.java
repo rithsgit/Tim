@@ -9,6 +9,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import com.example.addon.Tim;
+import com.example.addon.utils.StorageHighlights;
 import com.example.addon.utils.GlowingRegistry;
 
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
@@ -360,12 +361,12 @@ public class ManorAssistant extends Module {
         notifiedTotems.clear();
         totalTotemsFound = 0;
         hasAlertedForCurrentScreen = false;
-        GlowingRegistry.clear();
+        GlowingRegistry.clear(ManorAssistant.class);
     }
 
     @Override
     public void onDeactivate() {
-        GlowingRegistry.clear();
+        GlowingRegistry.clear(ManorAssistant.class);
         targets.clear();
     }
 
@@ -405,14 +406,18 @@ public class ManorAssistant extends Module {
             SettingColor color = getColor(type);
             if (color == null) continue;
 
-            if (isSpectral) {
-                event.renderer.box(renderBox, withAlpha(color, spectralBlockFillAlpha.get()), withAlpha(color, 0), ShapeMode.Sides, 0);
-            } else if (isPulse) {
-                renderPulseBox(event, renderBox, color);
-            } else {
-                renderGlowLayers(event, renderBox, color);
-                event.renderer.box(renderBox, withAlpha(color, 0), color, ShapeMode.Lines, 0);
-            }
+            java.util.function.Consumer<AABB> draw = box -> {
+                if (isSpectral) {
+                    event.renderer.box(box, withAlpha(color, spectralBlockFillAlpha.get()), withAlpha(color, 0), ShapeMode.Sides, 0);
+                } else if (isPulse) {
+                    renderPulseBox(event, box, color);
+                } else {
+                    renderGlowLayers(event, box, color);
+                    event.renderer.box(box, withAlpha(color, 0), color, ShapeMode.Lines, 0);
+                }
+            };
+            StorageHighlights.INSTANCE.highlight(pos, renderBox,
+                type == TargetType.SECRET_CONTAINER ? StorageHighlights.SPECIAL : StorageHighlights.GENERAL, "ManorAssistant", draw);
         }
 
         for (BlockPos pos : toRemove) {
@@ -439,7 +444,7 @@ public class ManorAssistant extends Module {
             lastDimension = currDim;
             targets.clear();
             scannedChunks.clear();
-            GlowingRegistry.clear();
+            GlowingRegistry.clear(ManorAssistant.class);
             return;
         }
 
@@ -448,6 +453,7 @@ public class ManorAssistant extends Module {
         int centerChunkZ = playerPos.getZ() >> 4;
 
         cleanupDistantTargets(playerPos);
+        GlowingRegistry.clear(ManorAssistant.class);
         scanEvokers();
         scanVindicators();
         scanDroppedTotems();
@@ -468,9 +474,9 @@ public class ManorAssistant extends Module {
             currentIds.add(evoker.getId());
 
             if (renderMode.get() == RenderMode.SPECTRAL) {
-                GlowingRegistry.add(evoker.getId(), toArgb(evokerColor.get()));
+                GlowingRegistry.add(ManorAssistant.class, evoker.getId(), toArgb(evokerColor.get()));
             } else {
-                GlowingRegistry.remove(evoker.getId());
+                GlowingRegistry.remove(ManorAssistant.class, evoker.getId());
             }
 
             if (notifiedEvokers.add(evoker.getId())) {
@@ -496,9 +502,9 @@ public class ManorAssistant extends Module {
             currentIds.add(vindicator.getId());
 
             if (renderMode.get() == RenderMode.SPECTRAL) {
-                GlowingRegistry.add(vindicator.getId(), toArgb(vindicatorColor.get()));
+                GlowingRegistry.add(ManorAssistant.class, vindicator.getId(), toArgb(vindicatorColor.get()));
             } else {
-                GlowingRegistry.remove(vindicator.getId());
+                GlowingRegistry.remove(ManorAssistant.class, vindicator.getId());
             }
 
             if (notifiedVindicators.add(vindicator.getId())) {
@@ -525,7 +531,7 @@ public class ManorAssistant extends Module {
                 currentIds.add(item.getId());
 
                 if (renderMode.get() == RenderMode.SPECTRAL) {
-                    GlowingRegistry.add(item.getId(), toArgb(totemColor.get()));
+                    GlowingRegistry.add(ManorAssistant.class, item.getId(), toArgb(totemColor.get()));
                 }
 
                 if (notifiedTotems.add(item.getId())) {

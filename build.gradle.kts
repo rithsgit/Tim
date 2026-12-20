@@ -41,6 +41,7 @@ sourceSets {
     main {
         java.destinationDirectory.set(layout.buildDirectory.dir("gradle-classes/$mcVersion/organized"))
         java.srcDir("src/$versionSourceSet/java")
+        java.srcDir("src/shared/java")
         resources.srcDir("src/$versionSourceSet/resources")
         if (mcVersion == "1.21.5" || mcVersion == "1.21.8") {
             java.srcDir("src/v1_21_5_plus/java")

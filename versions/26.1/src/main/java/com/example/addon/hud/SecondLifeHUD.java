@@ -208,7 +208,7 @@ public class SecondLifeHUD extends HudElement {
         }
         lastCount = count;
 
-        if (count == 0 && hideWhenZero.get()) { setSize(0, 0); return; }
+        if (count == 0 && hideWhenZero.get() && !isInEditor()) { setSize(0, 0); return; }
 
         double s          = scale.get();
         double padH       = paddingH.get() * s;

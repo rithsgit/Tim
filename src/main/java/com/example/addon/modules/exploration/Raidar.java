@@ -12,6 +12,8 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 import com.example.addon.Tim;
+import com.example.addon.modules.movement.RocketPilot;
+import com.example.addon.utils.StorageHighlights;
 import com.example.addon.render.RenderCompat;
 
 import meteordevelopment.meteorclient.events.game.GameLeftEvent;
@@ -36,10 +38,8 @@ import net.minecraft.block.BedBlock;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
-import net.minecraft.block.ChestBlock;
 import net.minecraft.block.ShulkerBoxBlock;
 import net.minecraft.block.enums.BedPart;
-import net.minecraft.block.enums.ChestType;
 import net.minecraft.entity.decoration.GlowItemFrameEntity;
 import net.minecraft.entity.decoration.ItemFrameEntity;
 import net.minecraft.entity.vehicle.ChestMinecartEntity;
@@ -523,6 +523,7 @@ public class Raidar extends Module {
                 if (++s.entryDebounce >= 3) {
                     s.stacked = true;
                     s.confirmedCount = count;
+                    RocketPilot.Discovery.Minecarts.report();
                     if (notification.get() && mc.player != null) {
                         info("§dStacked minecarts detected! §f%d§d minecarts at one position.", count);
                         mc.player.playSound(SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 1.0f, 0.5f);
@@ -564,7 +565,9 @@ public class Raidar extends Module {
             Vec3d pos = com.example.addon.utils.MinecraftCompat.position(frame); currentFramePositions.add(pos);
             if (frame instanceof GlowItemFrameEntity glow) glowItemFrameEntities.put(pos, glow);
             else itemFrameEntities.put(pos, frame);
-            if (notifiedItemFrames.add(pos) && notification.get()) {
+            if (notifiedItemFrames.add(pos)) {
+                RocketPilot.Discovery.ItemFrame.report();
+                if (!notification.get()) continue;
                 if (isShulker) info("Shulker found in item frame!");
                 else           info("Tracked item found in item frame!");
                 mc.player.playSound(SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 1.0f, 1.0f);
@@ -763,49 +766,27 @@ public class Raidar extends Module {
         if (mc.player == null || mc.world == null) return;
 
         List<BeamData> beamsToRender = new ArrayList<>();
-        Set<BlockPos> renderedDoubleChests = new HashSet<>();
 
         for (StashCluster cluster : stashClusterMap.values()) {
             SettingColor color = getStructureColor(cluster.type);
             if (color == null) continue;
 
             for (BlockPos pos : cluster.blocks) {
-                if (renderedDoubleChests.contains(pos)) continue;
-
-                BlockState state = mc.world.getBlockState(pos);
-                Box renderBox;
-
-                if (cluster.type == StashType.CHEST && state.getBlock() instanceof ChestBlock) {
-                    try {
-                        ChestType chestType = state.get(ChestBlock.CHEST_TYPE);
-                        if (chestType != ChestType.SINGLE) {
-                            Direction facing = state.get(ChestBlock.FACING);
-                            Direction neighborDir = chestType == ChestType.LEFT ? facing.rotateYClockwise() : facing.rotateYCounterclockwise();
-                            BlockPos neighborPos = pos.offset(neighborDir);
-                            if (cluster.blocks.contains(neighborPos)) {
-                                renderBox = createPaddedDoubleChestBox(pos, neighborPos);
-                                renderedDoubleChests.add(neighborPos);
-                            } else {
-                                renderBox = new Box(pos).expand(0.02);
-                            }
-                        } else {
-                            renderBox = new Box(pos).expand(0.02);
-                        }
-                    } catch (Exception e) {
-                        renderBox = new Box(pos).expand(0.02);
+                Box renderBox = new Box(pos).expand(0.02);
+                java.util.function.Consumer<Box> draw = box -> {
+                    if (highlightStyle.get() == HighlightStyle.SPECTRAL) {
+                        event.renderer.box(box.expand(spectralExpand.get()), withAlpha(color, spectralFillAlpha.get()), withAlpha(color, spectralLineAlpha.get()), ShapeMode.Both, 0);
+                    } else if (highlightStyle.get() == HighlightStyle.PULSE) {
+                        renderPulseBox(event, box, color);
+                    } else {
+                        renderGlowLayers(event, box, color);
+                        event.renderer.box(box, withAlpha(color, 0), color, shapeMode.get(), 0);
                     }
-                } else {
-                    renderBox = new Box(pos).expand(0.02);
-                }
-
-                if (highlightStyle.get() == HighlightStyle.SPECTRAL) {
-                    event.renderer.box(renderBox.expand(spectralExpand.get()), withAlpha(color, spectralFillAlpha.get()), withAlpha(color, spectralLineAlpha.get()), ShapeMode.Both, 0);
-                } else if (highlightStyle.get() == HighlightStyle.PULSE) {
-                    renderPulseBox(event, renderBox, color);
-                } else {
-                    renderGlowLayers(event, renderBox, color);
-                    event.renderer.box(renderBox, withAlpha(color, 0), color, shapeMode.get(), 0);
-                }
+                };
+                if (cluster.type == StashType.CHEST || cluster.type == StashType.BARREL
+                    || cluster.type == StashType.SHULKER || cluster.type == StashType.ENDER_CHEST) {
+                    StorageHighlights.INSTANCE.highlight(pos, renderBox, StorageHighlights.GENERAL, "Raidar", draw);
+                } else draw.accept(renderBox);
             }
 
             if (!beamsHidden) {
@@ -822,7 +803,18 @@ public class Raidar extends Module {
 
                 if (shouldBeam) {
                     SettingColor beamColor = (highlightStyle.get() == HighlightStyle.PULSE) ? pulseColor(color) : color;
-                    beamsToRender.add(new BeamData(cluster.boundingBox, beamColor));
+                    boolean storage = cluster.type == StashType.CHEST || cluster.type == StashType.BARREL
+                        || cluster.type == StashType.SHULKER || cluster.type == StashType.ENDER_CHEST;
+                    if (storage && !cluster.blocks.isEmpty()) {
+                        var positions = cluster.blocks.iterator();
+                        BlockPos first = positions.next();
+                        boolean single = cluster.blocks.size() == 1
+                            || cluster.blocks.size() == 2 && StorageHighlights.INSTANCE.paired(first, positions.next());
+                        if (single) {
+                            StorageHighlights.INSTANCE.beam(first, new Box(first).expand(0.02), StorageHighlights.GENERAL, "Raidar",
+                                box -> beamsToRender.add(new BeamData(box, beamColor)));
+                        } else beamsToRender.add(new BeamData(cluster.boundingBox, beamColor));
+                    } else beamsToRender.add(new BeamData(cluster.boundingBox, beamColor));
                 }
             }
         }
@@ -832,22 +824,26 @@ public class Raidar extends Module {
                 StackedState state = entry.getValue();
                 if (state.lastBlockPos == null) continue;
                 List<ChestMinecartEntity> minecarts = mc.world.getEntitiesByClass(
-                    ChestMinecartEntity.class, new Box(state.lastBlockPos), entity -> true);
+                    ChestMinecartEntity.class, new Box(state.lastBlockPos), entity -> entry.getKey().equals(entity.getUuid()));
                 
                 Box renderBox = minecarts.isEmpty() ? new Box(state.lastBlockPos).expand(0.0625) : getMinecartChestBox(minecarts.get(0));
                 SettingColor color = state.stacked ? stackedMinecartColor.get() : chestMinecartColor.get();
 
-                if (highlightStyle.get() == HighlightStyle.SPECTRAL) {
-                    event.renderer.box(renderBox, withAlpha(color, spectralFillAlpha.get()), withAlpha(color, spectralLineAlpha.get()), ShapeMode.Both, 0);
-                } else if (highlightStyle.get() == HighlightStyle.PULSE) {
-                    renderPulseBox(event, renderBox, color);
-                } else {
-                    renderGlowLayers(event, renderBox, color);
-                    event.renderer.box(renderBox, withAlpha(color, 0), color, shapeMode.get(), 0);
-                }
+                int priority = state.stacked ? StorageHighlights.SPECIAL : StorageHighlights.GENERAL;
+                StorageHighlights.INSTANCE.highlightEntity(entry.getKey(), renderBox, priority, "Raidar", box -> {
+                    if (highlightStyle.get() == HighlightStyle.SPECTRAL) {
+                        event.renderer.box(box, withAlpha(color, spectralFillAlpha.get()), withAlpha(color, spectralLineAlpha.get()), ShapeMode.Both, 0);
+                    } else if (highlightStyle.get() == HighlightStyle.PULSE) {
+                        renderPulseBox(event, box, color);
+                    } else {
+                        renderGlowLayers(event, box, color);
+                        event.renderer.box(box, withAlpha(color, 0), color, shapeMode.get(), 0);
+                    }
+                });
 
                 if (!beamsHidden && state.stacked) {
-                    beamsToRender.add(new BeamData(renderBox, color));
+                    StorageHighlights.INSTANCE.beamEntity(entry.getKey(), renderBox, priority, "Raidar",
+                        box -> beamsToRender.add(new BeamData(box, color)));
                 }
             }
         }
@@ -856,9 +852,7 @@ public class Raidar extends Module {
 
         if (scanBeds.get()) renderBeds(event);
 
-        if (!beamsToRender.isEmpty()) {
-            renderBeams(event, beamsToRender);
-        }
+        StorageHighlights.INSTANCE.after(() -> renderBeams(event, beamsToRender));
     }
 
     private void renderItemFrames(Render3DEvent event, List<BeamData> beams) {
@@ -1042,13 +1036,6 @@ public class Raidar extends Module {
 
     private Box newBox(double minX, double minY, double minZ, double maxX, double maxY, double maxZ) {
         return new Box(minX, minY, minZ, maxX, maxY, maxZ);
-    }
-
-    private Box createPaddedDoubleChestBox(BlockPos pos1, BlockPos pos2) {
-        double p = 0.0625;
-        double minX = Math.min(pos1.getX(), pos2.getX()), minY = Math.min(pos1.getY(), pos2.getY()), minZ = Math.min(pos1.getZ(), pos2.getZ());
-        double maxX = Math.max(pos1.getX(), pos2.getX())+1, maxY = Math.max(pos1.getY(), pos2.getY())+1, maxZ = Math.max(pos1.getZ(), pos2.getZ())+1;
-        return new Box(minX+p, minY+p, minZ+p, maxX-p, maxY-p, maxZ-p);
     }
 
     private SettingColor getStructureColor(StashType type) {

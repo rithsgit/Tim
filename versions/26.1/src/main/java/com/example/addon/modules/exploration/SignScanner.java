@@ -14,6 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.joml.Vector3d;
 
 import com.example.addon.Tim;
+import com.example.addon.modules.movement.RocketPilot;
 import com.example.addon.render.RenderCompat;
 
 import meteordevelopment.meteorclient.events.game.OpenScreenEvent;
@@ -422,7 +423,7 @@ public class SignScanner extends Module {
 
                 if (lineList.stream().allMatch(t -> t.getString().isBlank())) continue;
 
-                signs.put(be.getBlockPos(), lineList);
+                if (signs.put(be.getBlockPos(), lineList) == null) RocketPilot.Discovery.Sign.report();
                 currentSigns.add(be.getBlockPos());
 
                 if (chatMessages.get() && !notified.contains(be.getBlockPos())) {

@@ -9,6 +9,7 @@ import java.util.Set;
 
 import com.example.addon.Tim;
 import com.example.addon.mixin.AhoyFishingBobberAccessor;
+import com.example.addon.utils.RegistrySettingState;
 import com.example.addon.utils.inventory.StorageAccessTracker;
 import meteordevelopment.meteorclient.events.entity.EntityAddedEvent;
 import meteordevelopment.meteorclient.events.game.OpenScreenEvent;
@@ -106,13 +107,13 @@ public class Ahoy extends Module {
         .defaultValue(List.of()).build());
     private final Setting<Set<ResourceKey<Enchantment>>> bookEnchantments = catches.add(new EnchantmentListSetting.Builder()
         .name("goal-book-enchantments").description("Count books with any selected enchantment; empty counts all books.")
-        .visible(() -> goalItems.get().isEmpty() || goalItems.get().contains(Items.ENCHANTED_BOOK))
+        .visible(() -> RegistrySettingState.isTrulyEmpty(goalItems) || goalItems.get().contains(Items.ENCHANTED_BOOK))
         .build());
     private final Setting<Integer> bookMinimumLevel = catches.add(new IntSetting.Builder()
         .name("goal-book-minimum-level").description("Minimum level for a selected book enchantment.")
         .defaultValue(1).min(1).sliderMax(10)
         .visible(() -> !bookEnchantments.get().isEmpty()
-            && (goalItems.get().isEmpty() || goalItems.get().contains(Items.ENCHANTED_BOOK)))
+            && (RegistrySettingState.isTrulyEmpty(goalItems) || goalItems.get().contains(Items.ENCHANTED_BOOK)))
         .build());
     private final Setting<Integer> goalCount = catches.add(new IntSetting.Builder()
         .name("goal-count").description("Stop after this many observed goal items. Zero disables the goal.")
@@ -574,9 +575,9 @@ public class Ahoy extends Module {
         goalProgress = 0;
         for (var entry : catchCounts.entrySet()) {
             if (entry.getKey() != Items.ENCHANTED_BOOK && isFishingLoot(entry.getKey())
-                && (goalItems.get().isEmpty() || goalItems.get().contains(entry.getKey()))) goalProgress += entry.getValue();
+                && (RegistrySettingState.isTrulyEmpty(goalItems) || goalItems.get().contains(entry.getKey()))) goalProgress += entry.getValue();
         }
-        if (goalItems.get().isEmpty() || goalItems.get().contains(Items.ENCHANTED_BOOK)) {
+        if (RegistrySettingState.isTrulyEmpty(goalItems) || goalItems.get().contains(Items.ENCHANTED_BOOK)) {
             goalProgress += AhoyBookGoals.countMatches(bookCatchCounts, bookEnchantments.get(), bookMinimumLevel.get());
         }
     }

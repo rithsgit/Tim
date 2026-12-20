@@ -1,5 +1,6 @@
 package com.example.addon.modules.movement;
 
+import com.example.addon.modules.safety.SafetyNet;
 import com.example.addon.modules.utility.Tweaker;
 
 import java.util.Iterator;
@@ -7,14 +8,24 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 
 import com.example.addon.Tim;
+import com.example.addon.utils.MeteorCompat;
+import com.example.addon.utils.XaeroMinimapWaypoints;
+import com.example.addon.utils.movement.AreaScout;
+import com.example.addon.utils.movement.ScoutConditions;
+import com.example.addon.utils.movement.XaeroScoutMap;
 import com.example.addon.utils.movement.ElytraTakeoffSequence;
 import com.example.addon.utils.movement.ScoutFlightSteering;
 
 import baritone.api.BaritoneAPI;
 import baritone.api.IBaritone;
 import baritone.api.pathing.goals.GoalBlock;
+import meteordevelopment.meteorclient.MeteorClient;
+import meteordevelopment.meteorclient.events.meteor.KeyInputEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
+import meteordevelopment.meteorclient.gui.GuiKeyEvents;
+import meteordevelopment.meteorclient.gui.screens.ModuleScreen;
 import meteordevelopment.meteorclient.settings.BoolSetting;
+import meteordevelopment.meteorclient.settings.ColorSetting;
 import meteordevelopment.meteorclient.settings.DoubleSetting;
 import meteordevelopment.meteorclient.settings.EnumSetting;
 import meteordevelopment.meteorclient.settings.IntSetting;
@@ -24,7 +35,10 @@ import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.misc.Keybind;
+import meteordevelopment.meteorclient.utils.misc.input.Input;
+import meteordevelopment.meteorclient.utils.misc.input.KeyAction;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
+import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -38,10 +52,13 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+
+import static org.lwjgl.glfw.GLFW.GLFW_KEY_F3;
 
 public class RocketPilot extends Module {
 
@@ -56,7 +73,8 @@ public class RocketPilot extends Module {
         Triangle,
         ZigZag,
         FigureEight,
-        Sweep
+        Sweep,
+        AreaScout
     }
 
     public enum DrunkBias { None, North, South, East, West, PositiveOnly, NegativeOnly, NegPos, PosNeg }
@@ -421,6 +439,46 @@ public class RocketPilot extends Module {
         .build()
     );
 
+    private final Setting<Keybind> createAreaKey = sgPatterns.add(new KeybindSetting.Builder()
+        .name("create-area").description("Enable Rocket Pilot, then preview a new 50 x 50 chunk area here, replacing this map's previous area.")
+        .defaultValue(Keybind.none()).visible(() -> flightMode.get() != FlightMode.Ebounce).action(() -> scoutAction(true)).build());
+
+    private final Setting<Keybind> clearScoutOutlineKey = sgPatterns.add(new KeybindSetting.Builder()
+        .name("clear-scout-outline").description("Hide or restore the scout boundary and origin without stopping scouting.")
+        .defaultValue(Keybind.none()).visible(this::isScoutMode).action(this::toggleScoutOutline).build());
+
+    private final Setting<SettingColor> scoutOutlineColor = sgPatterns.add(new ColorSetting.Builder()
+        .name("scout-outline-color").description("Colour and opacity of the Area Scout boundary on Xaero's map.")
+        .defaultValue(new SettingColor(71, 153, 255, 153)).visible(this::isScoutMode).build());
+
+    private final Setting<Keybind> scoutKey = sgPatterns.add(new KeybindSetting.Builder()
+        .name("start-stop-scout").description("Start scouting the saved area, or stop scouting and return to Manual flight.")
+        .defaultValue(Keybind.none()).visible(() -> flightMode.get() != FlightMode.Ebounce).action(() -> scoutAction(false)).build());
+
+    private final Setting<Keybind> skipScoutKey = sgPatterns.add(new KeybindSetting.Builder()
+        .name("skip-scout-target").description("Avoid the current scout target for one minute.")
+        .defaultValue(Keybind.none()).visible(this::isScoutMode).action(this::skipScoutTarget).build());
+
+    private final Setting<Integer> scoutGoal = sgPatterns.add(new IntSetting.Builder()
+        .name("scout-completion-goal").description("Stop scouting when Xaero has mapped this percentage of the area.")
+        .defaultValue(100).min(1).max(100).sliderRange(1, 100).visible(this::isScoutMode).build());
+
+    private final Setting<Boolean> frontier = sgPatterns.add(new BoolSetting.Builder()
+        .name("scout-frontier").description("Follow mapped edges with spacing based on the chunks actually loaded.")
+        .defaultValue(true).visible(this::isScoutMode).build());
+
+    private final Setting<Boolean> paceScout = sgPatterns.add(new BoolSetting.Builder()
+        .name("scout-loading-awareness").description("Space out routine rockets when terrain or mapping falls behind.")
+        .defaultValue(true).visible(this::isScoutMode).build());
+
+    private final Setting<Boolean> pauseRaidar = sgPatterns.add(new BoolSetting.Builder()
+        .name("pause-on-raidar").description("Pause scouting for new stacked minecarts or tracked item frames.")
+        .defaultValue(false).visible(this::isScoutMode).build());
+
+    private final Setting<Boolean> pauseSign = sgPatterns.add(new BoolSetting.Builder()
+        .name("pause-on-sign").description("Pause scouting when Sign Scanner finds a new nonblank sign.")
+        .defaultValue(false).visible(this::isScoutMode).build());
+
     private final Setting<Double> patternTurnSpeed = sgPatterns.add(new DoubleSetting.Builder()
         .name("turn-speed")
         .description("How quickly to yaw toward pattern waypoints.")
@@ -437,7 +495,7 @@ public class RocketPilot extends Module {
         .defaultValue(30)
         .min(5)
         .sliderRange(10, 100)
-        .visible(() -> flightMode.get() != FlightMode.Ebounce && flightPattern.get() != FlightPattern.Manual && flightPattern.get() != FlightPattern.Drunk)
+        .visible(() -> flightMode.get() != FlightMode.Ebounce && flightPattern.get() != FlightPattern.Manual && flightPattern.get() != FlightPattern.Drunk && !isScoutMode())
         .build()
     );
 
@@ -805,12 +863,298 @@ public class RocketPilot extends Module {
     public RocketPilot() {
         super(Tim.CATEGORY, "rocket-pilot",
             "Automatic elytra + rocket flight with height maintenance, auto-takeoff, and pattern flight.");
+        MeteorClient.EVENT_BUS.subscribe(new MenuBindListener());
+        MeteorCompat.listenForMouseReleases(button -> scoutFromInactiveBind(false, button, 0));
+    }
+
+    private boolean ownSettingsScreen() {
+        return mc.screen instanceof ModuleScreen && mc.screen.getTitle().getString().equals(title);
+    }
+
+    private boolean takeoffScreenAllowed() {
+        return mc.screen == null || ownSettingsScreen();
+    }
+
+    private final class MenuBindListener {
+        @EventHandler
+        private void onKey(KeyInputEvent event) {
+            if (event.isCancelled()) return;
+            if (event.action == KeyAction.Release
+                && scoutFromInactiveBind(true, MeteorCompat.key(event), MeteorCompat.modifiers(event))) {
+                event.cancel();
+                return;
+            }
+            if (!ownSettingsScreen() || !mc.isWindowActive()
+                || !GuiKeyEvents.canUseKeys || Modules.get().isBinding() || Input.isKeyPressed(GLFW_KEY_F3)
+                || !keybind.matches(true, MeteorCompat.key(event), MeteorCompat.modifiers(event))) return;
+            if (event.action != KeyAction.Press && !(event.action == KeyAction.Release && toggleOnBindRelease && isActive())) return;
+            toggle();
+            sendToggledMsg();
+            event.cancel();
+        }
+    }
+
+    private boolean scoutFromInactiveBind(boolean key, int value, int modifiers) {
+        if (isActive() || !takeoffScreenAllowed() || !mc.isWindowActive() || !GuiKeyEvents.canUseKeys
+            || Modules.get().isBinding() || Input.isKeyPressed(GLFW_KEY_F3)) return false;
+        if (createAreaKey.get().matches(key, value, modifiers)) {
+            scoutAction(true);
+            return true;
+        }
+        if (flightPattern.get() == FlightPattern.AreaScout && scoutKey.get().matches(key, value, modifiers)) {
+            stopScoutAndReturnToManual();
+            return true;
+        }
+        return false;
     }
 
     private boolean hasEquippedElytra() {
         if (mc.player == null) return false;
         ItemStack elytra = mc.player.getItemBySlot(EquipmentSlot.CHEST);
         return !elytra.isEmpty() && elytra.is(Items.ELYTRA);
+    }
+
+    private AreaScout scout;
+    private ScoutConditions conditions;
+    private XaeroScoutMap scoutMap;
+    private Object scoutWorld;
+    private int scoutTicks;
+    private int waitingTicks;
+    private boolean waypointWarning;
+    private XaeroMinimapWaypoints.Handle scoutMarker;
+    public record ScoutOverlay(Object dimension, AreaScout.Area area, AreaScout.Target target, boolean showOutline, int outlineColor) {}
+    private volatile ScoutOverlay scoutOverlay;
+
+    public ScoutOverlay scoutOverlay() { return scoutOverlay; }
+
+    private int outlineColor() {
+        SettingColor c = scoutOutlineColor.get();
+        return c.a == 0 ? 0 : (c.r << 24) | (c.g << 16) | (c.b << 8) | c.a;
+    }
+
+    private boolean isScoutMode() {
+        return flightMode.get() != FlightMode.Ebounce && flightPattern.get() == FlightPattern.AreaScout;
+    }
+
+    public String scoutStatus() {
+        if (scout == null) return "Area Scout: stopped";
+        String state = paused ? "paused" : scout.target() == null ? "checking map"
+            : paceScout.get() && conditions.delayed() ? "loading terrain"
+            : frontier.get() ? "frontier " + conditions.radius() + "ch" : "scouting";
+        long tenths = scout.mapped() * 1000L / AreaScout.TOTAL;
+        return "Area Scout: " + state + " " + tenths / 10 + "." + tenths % 10 + "%" + (scout.indexed() ? "" : "+")
+            + " / " + scoutGoal.get() + "%";
+    }
+
+    private void toggleScoutOutline() {
+        if (!isScoutMode() || mc.screen != null) return;
+        ScoutOverlay overlay = scoutOverlay;
+        if (overlay == null) {
+            warning("Create an area or start scouting first.");
+            return;
+        }
+        scoutOverlay = new ScoutOverlay(overlay.dimension(), overlay.area(), overlay.target(), !overlay.showOutline(), outlineColor());
+        info(overlay.showOutline() ? "Scout outline hidden." : "Scout outline restored.");
+    }
+
+    private void skipScoutTarget() {
+        if (mc.screen == null && scout != null && !paused) {
+            scout.skip(scoutTicks);
+            updateScoutMarker(null);
+        }
+    }
+
+    private boolean endSafetyWarned;
+
+    private boolean missingEndSafety() {
+        if (mc.level == null || !mc.level.dimension().equals(Level.END)) return false;
+        SafetyNet safetyNet = Modules.get().get(SafetyNet.class);
+        return safetyNet == null || !safetyNet.monitoringCurrentDimension();
+    }
+
+    private boolean canStartFlight() {
+        if (!missingEndSafety()) return true;
+        warning("Before flying, enable Safety Net, select End or Both, and enable warnings, disconnect or platform.");
+        return false;
+    }
+
+    private boolean blockNetherScout() {
+        if (mc.level == null || !mc.level.dimension().equals(Level.NETHER)) return false;
+        warning("naughty, naughty.. that shouldn't be enabled here");
+        if (isScoutMode() && isActive()) toggle();
+        return true;
+    }
+
+    private void selectScoutPattern() {
+        if (isScoutMode()) return;
+        cancelScoutTakeoff();
+        flightPattern.set(FlightPattern.AreaScout);
+    }
+
+    private void stopScoutAndReturnToManual() {
+        flightPattern.set(FlightPattern.Manual);
+        info("Area Scout stopped. Returned to Manual flight. Saved area retained.");
+    }
+
+    private void scoutAction(boolean create) {
+        if (flightMode.get() == FlightMode.Ebounce) {
+            if (create && !isActive()) warning("Select a flight mode other than Ebounce to create an area.");
+            return;
+        }
+        if ((!isActive() && !create)
+            || (create ? !takeoffScreenAllowed() || !mc.isWindowActive() : mc.screen != null)
+            || mc.level == null || mc.player == null) return;
+        if (blockNetherScout()) return;
+        if (!create && scout != null) {
+            stopScoutAndReturnToManual();
+            return;
+        }
+        if ((!create || !isActive()) && !canStartFlight()) return;
+        if (!net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("xaeroworldmap")) {
+            error("Area Scout requires Xaero's World Map.");
+            return;
+        }
+        try {
+            var map = XaeroScoutMap.current(mc.level, mc.level.dimension());
+            if (create) {
+                boolean activate = !isActive();
+                var area = new AreaScout.Area((int) Math.floor(mc.player.getX()), (int) Math.floor(mc.player.getZ()));
+                map.save(area);
+                selectScoutPattern();
+                stopScout();
+                if (activate) {
+                    toggle();
+                    if (!isActive()) return;
+                }
+                scoutWorld = mc.level;
+                scoutOverlay = new ScoutOverlay(mc.level.dimension(), area, null, true, outlineColor());
+                info("Scout area saved. Use Start/Stop Scout to begin.");
+                if (!needsTakeoffRocket) startInitialTakeoff();
+                return;
+            }
+            var area = map.load();
+            selectScoutPattern();
+            scout = new AreaScout(area);
+            conditions = new ScoutConditions();
+            scoutWorld = mc.level;
+            scoutMap = map;
+            scoutOverlay = new ScoutOverlay(mc.level.dimension(), area, null, scoutOverlay == null || scoutOverlay.showOutline(), outlineColor());
+            scoutTicks = waitingTicks = 0;
+            paused = waypointWarning = false;
+            takeoffTimer = TAKEOFF_GRACE_TICKS;
+            info("Area Scout started.");
+        } catch (java.io.IOException ex) {
+            error(create ? "Could not save the scout area." : "Could not load the scout area. Use Create Area first.");
+        } catch (IllegalStateException | LinkageError ex) {
+            error("Area Scout cannot access Xaero's World Map. Check that the current dimension is loaded.");
+        }
+    }
+
+    private void updateScoutMarker(AreaScout.Target target) {
+        ScoutOverlay overlay = scoutOverlay;
+        if (overlay == null || java.util.Objects.equals(overlay.target(), target)) return;
+        scoutOverlay = new ScoutOverlay(overlay.dimension(), overlay.area(), target, overlay.showOutline(), outlineColor());
+        try {
+            if (scoutMarker != null) {
+                XaeroMinimapWaypoints.removeChecked(scoutMarker);
+                scoutMarker = null;
+            }
+            if (target != null && !waypointWarning) {
+                scoutMarker = XaeroMinimapWaypoints.addTemporaryChecked(target.blockX(), 0, target.blockZ(),
+                    "Scout Target", "S", "YELLOW", false);
+            }
+        } catch (ReflectiveOperationException | IllegalStateException | IllegalArgumentException ex) {
+            if (!waypointWarning) warning("Xaero minimap waypoint unavailable.");
+            waypointWarning = true;
+        }
+    }
+
+    private void stopScout() {
+        updateScoutMarker(null);
+        scoutOverlay = null;
+        scoutWorld = null;
+        scoutMap = null;
+        if (scout == null) return;
+        scout = null;
+        conditions = null;
+        paused = false;
+        cancelScoutTakeoff();
+    }
+
+    private void cancelScoutTakeoff() {
+        if (takeoffSequence != null || needsTakeoffRocket) mc.options.keyJump.setDown(false);
+        needsTakeoffRocket = takeoffSneakReleasePending = false;
+        takeoffSequence = null;
+        takeoffPlayer = null;
+        takeoffWorld = null;
+    }
+
+    private boolean tickScout() {
+        if (scout == null || paused) return false;
+        if (scoutTicks++ % 5 == 0) {
+            try {
+                if (!scoutMap.sameMap(XaeroScoutMap.current(mc.level, mc.level.dimension()))) {
+                    throw new IllegalStateException("Xaero map or layer changed.");
+                }
+                int cx = mc.player.chunkPosition().x(), cz = mc.player.chunkPosition().z();
+                ScoutConditions.Loaded loaded = mc.level.getChunkSource()::hasChunk;
+                conditions.measure(loaded, cx, cz, mc.options.getEffectiveRenderDistance());
+                scout.update(scoutMap, mc.player.getX(), mc.player.getZ(), mc.player.getYRot(), scoutTicks,
+                    frontier.get() ? conditions.radius() : 0);
+                if (scout.goalReached(scoutGoal.get())) {
+                    stopScout();
+                    flightPattern.set(FlightPattern.Manual);
+                    info("Finished scouting, changing to manual scout.");
+                    return false;
+                }
+                boolean wasDelayed = conditions.delayed();
+                conditions.checkProgress(loaded, cx, cz, mc.player.getYRot(), scout.playerMapped(), scoutTicks);
+                if (paceScout.get() && conditions.delayed() && !wasDelayed && scout.target() != null) {
+                    warning("Area Scout: terrain is falling behind. Spacing out routine boosts.");
+                }
+                updateScoutMarker(scout.target());
+            } catch (IllegalStateException | LinkageError ex) {
+                stopScout();
+                error("Area Scout stopped. The Xaero map or layer changed or became unavailable.");
+                return false;
+            }
+            if (scout.target() == null) {
+                waitingTicks += 5;
+                if (waitingTicks == 300) warning("Waiting for Xaero terrain or skipped targets. No scout steering.");
+            } else waitingTicks = 0;
+        }
+        return scout.target() != null || needsTakeoffRocket;
+    }
+
+    private long cruiseRocketDelay() {
+        long delay = rocketDelay.get();
+        if (conditions == null || !paceScout.get() || !conditions.delayed()) return delay;
+        if (mc.player.getDeltaMovement().horizontalDistance() < 1 || mc.player.getDeltaMovement().y < -0.5) return delay;
+        return Math.max(1500, delay * 2);
+    }
+
+    public enum Discovery {
+        Minecarts, ItemFrame, Sign;
+
+        public void report() {
+            RocketPilot pilot = Modules.get().get(RocketPilot.class);
+            if (pilot != null && pilot.isActive()) pilot.onDiscovery(this);
+        }
+    }
+
+    private void onDiscovery(Discovery discovery) {
+        if (scout == null || paused || !isScoutMode() || mc.level != scoutWorld) return;
+        boolean enabled = switch (discovery) {
+            case Minecarts, ItemFrame -> pauseRaidar.get();
+            case Sign -> pauseSign.get();
+        };
+        if (!enabled) return;
+        setPatternPaused(true);
+        info("Area Scout paused: %s. You have flight control.", switch (discovery) {
+            case Minecarts -> "Raidar detected stacked minecarts";
+            case ItemFrame -> "Raidar detected a tracked item frame";
+            case Sign -> "Sign Scanner found a sign";
+        });
     }
 
     private boolean isPatternMode() {
@@ -822,8 +1166,26 @@ public class RocketPilot extends Module {
     private void togglePause() {
         if (mc.screen != null) return;
         if (!isPatternMode()) return;
-        paused = !paused;
+        if (isScoutMode() && scout == null) {
+            warning("Start Area Scout first.");
+            return;
+        }
+        setPatternPaused(!paused);
         info("Pattern flight %s.", paused ? "paused" : "resumed");
+    }
+
+    private void setPatternPaused(boolean value) {
+        paused = value;
+        if (scout != null) {
+            if (paused) {
+                cancelScoutTakeoff();
+                updateScoutMarker(null);
+            } else {
+                conditions = new ScoutConditions();
+                scoutTicks += (5 - scoutTicks % 5) % 5;
+                takeoffTimer = TAKEOFF_GRACE_TICKS;
+            }
+        }
     }
 
     private void panicDisconnect() {
@@ -834,6 +1196,7 @@ public class RocketPilot extends Module {
     }
 
     private void resetPatternState() {
+        stopScout();
         paused              = false;
         origin              = null;
         currentTarget       = null;
@@ -886,6 +1249,12 @@ public class RocketPilot extends Module {
         ebouncePass = false; ebounceStarted = false;
 
         if (mc.player == null || mc.level == null) { toggle(); return; }
+        if (isScoutMode() && blockNetherScout()) return;
+        endSafetyWarned = false;
+        if (!canStartFlight()) {
+            toggle();
+            return;
+        }
 
         if (flightMode.get() == FlightMode.Ebounce) {
             ebounceFace();
@@ -906,6 +1275,11 @@ public class RocketPilot extends Module {
         targetPitch    = mc.player.getXRot();
         targetDrunkYaw = mc.player.getYRot();
 
+        if (isScoutMode()) return;
+        startInitialTakeoff();
+    }
+
+    private void startInitialTakeoff() {
         if (mc.player.isFallFlying() || ignoreElytra.get()) return;
         if (!autoTakeoff.get())    return;
 
@@ -929,6 +1303,7 @@ public class RocketPilot extends Module {
 
     @Override
     public void onDeactivate() {
+        stopScout();
         needsTakeoffRocket = false;
         takeoffSequence = null;
         takeoffSneakReleasePending = false;
@@ -946,6 +1321,20 @@ public class RocketPilot extends Module {
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
+        if (isScoutMode() && blockNetherScout()) return;
+        boolean missingSafety = missingEndSafety();
+        if (missingSafety && !endSafetyWarned) {
+            warning("Safety Net isn't monitoring the End. Rocket Pilot is still active. Check Safety Net now.");
+        }
+        endSafetyWarned = missingSafety;
+        if (scoutWorld != null && (mc.level != scoutWorld || mc.player == null || !isScoutMode())) {
+            stopScout();
+            warning("Area Scout stopped because the world or mode changed.");
+        }
+        ScoutOverlay overlay = scoutOverlay;
+        if (overlay != null && overlay.outlineColor() != outlineColor()) {
+            scoutOverlay = new ScoutOverlay(overlay.dimension(), overlay.area(), overlay.target(), overlay.showOutline(), outlineColor());
+        }
         if (mc.player == null || mc.level == null || (takeoffPlayer != null
             && (mc.player != takeoffPlayer || mc.level != takeoffWorld))) {
             needsTakeoffRocket = false;
@@ -955,7 +1344,7 @@ public class RocketPilot extends Module {
             takeoffWorld = null;
             return;
         }
-        if (takeoffSneakReleasePending && (!mc.isWindowActive() || mc.screen != null
+        if (takeoffSneakReleasePending && (!mc.isWindowActive() || !takeoffScreenAllowed()
             || !mc.options.keyShift.isDown())) {
             takeoffSneakReleasePending = false;
             if (takeoffSequence == null) {
@@ -987,6 +1376,7 @@ public class RocketPilot extends Module {
             }
         }
 
+        if (isScoutMode() && !tickScout() && !needsTakeoffRocket) return;
         boolean hasElytra = hasEquippedElytra();
         if (!hasElytra && !ignoreElytra.get()) {
             error("Elytra missing — disabling.");
@@ -1288,7 +1678,7 @@ public class RocketPilot extends Module {
             failTakeoff("A Tweaker path or takeoff is active.");
             return;
         }
-        if (!mc.isWindowActive() || mc.screen != null || mc.gameMode == null
+        if (!mc.isWindowActive() || !takeoffScreenAllowed() || mc.gameMode == null
             || !mc.player.isAlive() || mc.player.isPassenger() || mc.player.getAbilities().flying
             || mc.player.isInWater() || mc.player.isInLava()) {
             failTakeoff("Player state, an open screen, or lost focus prevents takeoff.");
@@ -1328,7 +1718,7 @@ public class RocketPilot extends Module {
     }
 
     private void handleTakeoff() {
-        if (!autoTakeoff.get() || !mc.isWindowActive() || mc.screen != null
+        if (!autoTakeoff.get() || !mc.isWindowActive() || !takeoffScreenAllowed()
             || mc.gameMode == null || !mc.player.isAlive() || mc.player.isPassenger()
             || mc.player.getAbilities().flying || mc.player.isInWater() || mc.player.isInLava()
             || !shouldFireRocketForTakeoff()) {
@@ -1371,7 +1761,7 @@ public class RocketPilot extends Module {
     public Boolean takeoffJumpOverride() {
         if (!isActive() || takeoffSequence == null || mc.player != takeoffPlayer
             || mc.level != takeoffWorld
-            || !mc.isWindowActive() || mc.screen != null) return null;
+            || !mc.isWindowActive() || !takeoffScreenAllowed()) return null;
         if (takeoffManualJump && takeoffSequence.phase() == ElytraTakeoffSequence.Phase.JumpPressed) return false;
         return takeoffSequence.jumpPressed();
     }
@@ -1379,7 +1769,7 @@ public class RocketPilot extends Module {
     public boolean suppressTakeoffSneak() {
         return isActive() && (takeoffSequence != null || takeoffSneakReleasePending)
             && mc.player == takeoffPlayer && mc.level == takeoffWorld
-            && mc.isWindowActive() && mc.screen == null;
+            && mc.isWindowActive() && takeoffScreenAllowed();
     }
 
     private boolean hotbarHasRocket() {
@@ -1469,7 +1859,7 @@ public class RocketPilot extends Module {
     private Float handleNormalMode() {
         if (!useTargetY.get()) {
             long now = System.currentTimeMillis();
-            if (now - lastRocketTime >= rocketDelay.get()
+            if (now - lastRocketTime >= cruiseRocketDelay()
                     && mc.player.getDeltaMovement().y < 0.5
                     && shouldFireRocket() && countFireworks() > 0) {
                 fireRocket();
@@ -1488,7 +1878,7 @@ public class RocketPilot extends Module {
 
         if (ascentMode) {
             long now = System.currentTimeMillis();
-            if (now - lastRocketTime >= rocketDelay.get()
+            if (now - lastRocketTime >= cruiseRocketDelay()
                     && mc.player.getDeltaMovement().y < 0.5
                     && shouldFireRocket() && countFireworks() > 0) {
                 fireRocket();
@@ -1533,7 +1923,7 @@ public class RocketPilot extends Module {
 
         if (pitch40Rocketing) {
             long now = System.currentTimeMillis();
-            if (now - lastRocketTime >= rocketDelay.get() && shouldFireRocket() && countFireworks() > 0) {
+            if (now - lastRocketTime >= cruiseRocketDelay() && shouldFireRocket() && countFireworks() > 0) {
                 fireRocket();
                 lastRocketTime = now;
             }
@@ -1552,7 +1942,7 @@ public class RocketPilot extends Module {
 
         if (bounceClimbing) {
             long now = System.currentTimeMillis();
-            if (now - lastRocketTime >= rocketDelay.get()
+            if (now - lastRocketTime >= cruiseRocketDelay()
                     && mc.player.getDeltaMovement().y < 0.5
                     && shouldFireRocket() && countFireworks() > 0) {
                 fireRocket();
@@ -1566,6 +1956,10 @@ public class RocketPilot extends Module {
 
     private void handlePatternYaw() {
         if (paused) return;
+        if (isScoutMode()) {
+            if (scout != null && scout.target() != null) steerTo(scout.target().blockX(), scout.target().blockZ());
+            return;
+        }
 
         if (flightPattern.get() != FlightPattern.Manual && flightPattern.get() != FlightPattern.Drunk) {
             if (origin == null) origin = com.example.addon.utils.MinecraftCompat.position(mc.player);

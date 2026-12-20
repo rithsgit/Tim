@@ -232,7 +232,7 @@ public class DuraPanelHUD extends HudElement {
 
     @Override
     public void render(HudRenderer renderer) {
-        if (mc.player == null) { setSize(0, 0); return; }
+        if (mc.player == null) { renderEmpty(renderer); return; }
 
         boolean showText = displayMode.get() == DisplayMode.Vertical
             && labelMode.get() != LabelMode.Icon;
@@ -245,13 +245,20 @@ public class DuraPanelHUD extends HudElement {
         if (showMainhand.get())   addSlot(rows, mc.player.getMainHandItem(),                     showText);
         if (showOffhand.get())    addSlot(rows, mc.player.getOffhandItem(),                      showText);
 
-        if (rows.isEmpty()) { setSize(0, 0); return; }
+        if (rows.isEmpty()) { renderEmpty(renderer); return; }
 
         if (displayMode.get() == DisplayMode.Flat) {
             renderFlat(renderer, rows);
         } else {
             renderVertical(renderer, rows);
         }
+    }
+
+    private void renderEmpty(HudRenderer renderer) {
+        if (!isInEditor()) { setSize(0, 0); return; }
+        HudAppearance.Size size = HudAppearance.renderPlaceholder(renderer, x, y, scale.get(), textScale.get(),
+            paddingScale.get(), textShadow.get(), showBackground.get(), backgroundColor.get(), labelColor.get(), "Dura Panel: no tracked items");
+        setSize(size.width(), size.height());
     }
 
     private void renderFlat(HudRenderer renderer, List<SlotRow> rows) {

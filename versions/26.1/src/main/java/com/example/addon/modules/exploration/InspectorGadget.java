@@ -9,6 +9,7 @@ import java.util.Set;
 import java.io.IOException;
 
 import com.example.addon.Tim;
+import com.example.addon.utils.StorageHighlights;
 import com.example.addon.utils.ContainerMemory;
 import com.example.addon.utils.ContainerOpenTracker;
 
@@ -978,7 +979,6 @@ public class InspectorGadget extends Module {
         if (mc.level == null || mc.player == null) return;
 
         SettingColor pColor = pathColor.get();
-        SettingColor cColor = highlightColor.get();
         HighlightMode mode = highlightMode.get();
 
         for (int i = 0; i < pathTiles.size(); i++) {
@@ -1015,19 +1015,10 @@ public class InspectorGadget extends Module {
             for (BlockPos pos : localTargets) {
                 boolean remembered = isRemembered(pos);
                 if (visitedTargets.contains(pos) && !remembered) continue;
-                cColor = remembered ? rememberedColor.get() : highlightColor.get();
+                SettingColor color = remembered ? rememberedColor.get() : highlightColor.get();
                 AABB box = new AABB(pos);
-                
-                if (mode == HighlightMode.GLOW) {
-                    renderGlowLayers(event, box, cColor);
-                    event.renderer.box(box, withAlpha(cColor, 0), cColor, ShapeMode.Lines, 0);
-                } else if (mode == HighlightMode.PULSE) {
-                    renderPulseBox(event, box, cColor);
-                } else {
-                    SettingColor lineC = withAlpha(cColor, spectralLineAlpha.get());
-                    SettingColor fillC = withAlpha(cColor, spectralFillAlpha.get());
-                    event.renderer.box(box, fillC, lineC, ShapeMode.Both, 0);
-                }
+                StorageHighlights.INSTANCE.highlight(pos, box, remembered ? StorageHighlights.SPECIAL : StorageHighlights.GENERAL,
+                    "InspectorGadget", fullBox -> renderContainer(event, mode, color, fullBox));
             }
 
             String world = worldKey();
@@ -1041,16 +1032,21 @@ public class InspectorGadget extends Module {
                 if (pos.distSqr(playerPos) > range * range || localTargets.contains(pos) || !isRemembered(pos)) continue;
                 AABB box = new AABB(pos);
                 SettingColor color = rememberedColor.get();
-                if (mode == HighlightMode.GLOW) {
-                    renderGlowLayers(event, box, color);
-                    event.renderer.box(box, withAlpha(color, 0), color, ShapeMode.Lines, 0);
-                } else if (mode == HighlightMode.PULSE) {
-                    renderPulseBox(event, box, color);
-                } else {
-                    event.renderer.box(box, withAlpha(color, spectralFillAlpha.get()),
-                        withAlpha(color, spectralLineAlpha.get()), ShapeMode.Both, 0);
-                }
+                StorageHighlights.INSTANCE.highlight(pos, box, StorageHighlights.SPECIAL, "InspectorGadget",
+                    fullBox -> renderContainer(event, mode, color, fullBox));
             }
+        }
+    }
+
+    private void renderContainer(Render3DEvent event, HighlightMode mode, SettingColor color, AABB box) {
+        if (mode == HighlightMode.GLOW) {
+            renderGlowLayers(event, box, color);
+            event.renderer.box(box, withAlpha(color, 0), color, ShapeMode.Lines, 0);
+        } else if (mode == HighlightMode.PULSE) {
+            renderPulseBox(event, box, color);
+        } else {
+            event.renderer.box(box, withAlpha(color, spectralFillAlpha.get()),
+                withAlpha(color, spectralLineAlpha.get()), ShapeMode.Both, 0);
         }
     }
 

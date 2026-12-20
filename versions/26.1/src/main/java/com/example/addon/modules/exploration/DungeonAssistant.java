@@ -3,17 +3,32 @@ package com.example.addon.modules.exploration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import com.example.addon.Tim;
+import com.example.addon.utils.StorageHighlights;
 import com.example.addon.render.RenderCompat;
 import com.example.addon.utils.GlowingRegistry;
+import com.example.addon.utils.exploration.DungeonActivity;
+import com.example.addon.utils.exploration.DungeonActivity.Cell;
+import com.example.addon.utils.exploration.DungeonActivity.Point;
+import com.example.addon.utils.exploration.DungeonActivity.Room;
+import com.example.addon.utils.exploration.DungeonActivity.Span;
+import com.example.addon.utils.exploration.DungeonActivityTracker;
 
+import meteordevelopment.meteorclient.events.entity.player.BreakBlockEvent;
+import meteordevelopment.meteorclient.events.entity.player.PlaceBlockEvent;
 import meteordevelopment.meteorclient.events.game.OpenScreenEvent;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.IntTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.StringTag;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.renderer.ShapeMode;
@@ -98,11 +113,6 @@ public class DungeonAssistant extends Module {
         ALL
     }
 
-    public enum SpawnerBeamMode {
-        NONE,
-        ALL
-    }
-
     public enum BeamStyle {
         BOX,
         GUARDIAN
@@ -133,6 +143,12 @@ public class DungeonAssistant extends Module {
     private final Set<Integer>               notifiedAnomalousMinecarts = new HashSet<>();
     private final Set<BlockPos>              spawnerTorches        = new HashSet<>();
     private final Set<BlockPos>              activeSpawners        = new HashSet<>();
+    private final Map<BlockPos, Boolean> recognizedRooms = new HashMap<>();
+    private final Map<BlockPos, List<Mob>> nearbyMobs = new HashMap<>();
+    private final LinkedHashMap<BlockPos, Block> localEdits = new LinkedHashMap<>();
+    private Object spawnerWorld;
+    private int spawnerRefresh;
+    private final Set<BlockPos> torchSources = new HashSet<>();
     private int                              spawnerActionBarCooldown = 0;
 
     // Breaking
@@ -174,6 +190,7 @@ public class DungeonAssistant extends Module {
     private final SettingGroup sgAutomation = settings.createGroup("Automation");
     private final SettingGroup sgSafety     = settings.createGroup("Safety");
     private final SettingGroup sgBeam       = settings.createGroup("Beams");
+    private final DungeonActivityTracker<ChunkPos> activity = new DungeonActivityTracker<>(settings.createGroup("Activity Detection"), this::showNearbyTorches, this::resetLootTargets);
 
     // ═══════════════════════════════════════════════════════════════════════════
     // Settings — General
@@ -192,6 +209,8 @@ public class DungeonAssistant extends Module {
         .defaultValue(100).min(-64).max(320).sliderMin(-64).sliderMax(320)
         .onChanged(v -> {
             scannedChunks.clear();
+            if (activity.enabled()) resetLootTargets();
+            activity.clear();
             final int maxY = v; 
             targets.entrySet().removeIf(entry -> {
                 TargetType type = entry.getValue();
@@ -350,6 +369,7 @@ public class DungeonAssistant extends Module {
         .name("chest-beam-mode")
         .description("Connecting beams from chests to the sky. NONE = disabled. NEAREST = beam on closest chest only. ALL = beams on every chest in range.")
         .defaultValue(ChestBeamMode.NONE)
+        .visible(() -> this.trackChests.get() && !activity.beams())
         .build()
     );
 
@@ -357,7 +377,7 @@ public class DungeonAssistant extends Module {
         .name("chest-beam-y-level")
         .description("Only renders beams on chests at or above this Y level.")
         .defaultValue(-64).min(-64).max(320).sliderMin(-64).sliderMax(320)
-        .visible(() -> chestBeamMode.get() != ChestBeamMode.NONE)
+        .visible(this::showChestBeamSettings)
         .build()
     );
 
@@ -365,24 +385,13 @@ public class DungeonAssistant extends Module {
         .name("chest-beam-color")
         .description("Color of the beams drawn on chests.")
         .defaultValue(new SettingColor(255, 215, 0, 180))
-        .visible(() -> chestBeamMode.get() != ChestBeamMode.NONE)
+        .visible(this::showChestBeamSettings)
         .build()
     );
 
-    private final Setting<SpawnerBeamMode> spawnerBeamMode = sgBeam.add(new EnumSetting.Builder<SpawnerBeamMode>()
-        .name("spawner-beam-mode")
-        .description("Renders beams to the sky for active spawners to notify where they actually are.")
-        .defaultValue(SpawnerBeamMode.ALL)
-        .build()
-    );
-
-    private final Setting<SettingColor> spawnerBeamColor = sgBeam.add(new ColorSetting.Builder()
-        .name("spawner-beam-color")
-        .description("Color of the active spawner beams.")
-        .defaultValue(new SettingColor(255, 50, 50, 180))
-        .visible(() -> spawnerBeamMode.get() != SpawnerBeamMode.NONE)
-        .build()
-    );
+    private boolean showChestBeamSettings() {
+        return trackChests.get() && !activity.beams() && chestBeamMode.get() != ChestBeamMode.NONE;
+    }
 
     // ═══════════════════════════════════════════════════════════════════════════
     // Settings — Targets - Blocks
@@ -400,20 +409,19 @@ public class DungeonAssistant extends Module {
     );
 
     private final Setting<Boolean> highlightSpawnerTorches = sgBlocks.add(new BoolSetting.Builder()
-        .name("highlight-spawner-torches").description("Highlights torches within 5 blocks of a spawner.")
+        .name("highlight-spawner-torches").description("Highlight nearby torches. Only torches touching the spawner count as activity.")
         .defaultValue(true).visible(trackSpawners::get)
         .build()
     );
 
-    private final Setting<SettingColor> spawnerTorchColor = sgBlocks.add(new ColorSetting.Builder()
-        .name("spawner-torch-color").description("Color for torches near spawners.")
-        .defaultValue(new SettingColor(255, 255, 0, 255))
-        .visible(() -> trackSpawners.get() && highlightSpawnerTorches.get()).build()
-    );
+    private boolean showNearbyTorches() {
+        return trackSpawners.get() && highlightSpawnerTorches.get();
+    }
 
     private final Setting<Boolean> trackChests = sgBlocks.add(new BoolSetting.Builder()
-        .name("track-chests").description("Highlight chests and count broken ones.")
+        .name("track-chests").description("Highlight chests and allow chest automation. Activity scoring and activity beams remain independent.")
         .defaultValue(true)
+        .onChanged(v -> { if (!activity.enabled()) resetLootTargets(); })
         .build()
     );
 
@@ -559,16 +567,16 @@ public class DungeonAssistant extends Module {
 
     private final Setting<Boolean> trackSpawnerMobs = sgEntities.add(new BoolSetting.Builder()
         .name("track-spawner-mobs")
-        .description("Highlights mobs within 5 blocks of a spawner, indicating activity without leaking coords.")
+        .description("Highlight mobs and alert on active spawners. Activity Detection requires a qualifying loot room.")
         .defaultValue(true)
         .build()
     );
 
     private final Setting<Double> spawnerChestRadius = sgEntities.add(new DoubleSetting.Builder()
         .name("spawner-chest-radius")
-        .description("Only treats a spawner as active if a chest is found within this radius (to prevent false flags).")
+        .description("Fallback radius for a tracked chest when the dungeon structure is not recognised.")
         .defaultValue(6.0).min(1.0).sliderMax(15.0)
-        .visible(trackSpawnerMobs::get)
+        .visible(() -> trackSpawnerMobs.get() && trackChests.get() && !activity.enabled())
         .build()
     );
 
@@ -581,10 +589,14 @@ public class DungeonAssistant extends Module {
 
     private final Setting<SettingColor> activeSpawnerColor = sgEntities.add(new ColorSetting.Builder()
         .name("active-spawner-color")
-        .description("Highlight color for spawners that currently have mobs near them.")
+        .description("Shared colour for active spawner highlights and beams.")
         .defaultValue(new SettingColor(255, 50, 50, 255)) // Bright Red
-        .visible(trackSpawnerMobs::get)
+        .visible(() -> trackSpawnerMobs.get() && (trackSpawners.get() || (!activity.beams() && this.spawnerBeams.get())))
         .build());
+
+    private final Setting<Boolean> spawnerBeams = sgEntities.add(new BoolSetting.Builder()
+        .name("spawner-beams").description("Show active spawner beams when Activity Beams are off.")
+        .defaultValue(true).visible(() -> trackSpawnerMobs.get() && !activity.beams()).build());
 
     private final Setting<Double> spawnerAlertVolume = sgEntities.add(new DoubleSetting.Builder()
         .name("alert-volume")
@@ -665,7 +677,7 @@ public class DungeonAssistant extends Module {
     private final Setting<Boolean> prioritizeSpawners = sgAutomation.add(new BoolSetting.Builder()
         .name("prioritize-spawners")
         .description("Break spawners before opening chests when both auto-break and auto-open are active.")
-        .defaultValue(true).visible(() -> autoOpen.get() && autoBreakSpawners.get())
+        .defaultValue(true).visible(() -> autoOpen.get() && autoBreakSpawners.get() && !activity.enabled())
         .build()
     );
 
@@ -707,12 +719,41 @@ public class DungeonAssistant extends Module {
             "Highlights dungeon elements: spawners, chests, and dungeon blocks.");
     }
 
+    @Override
+    public Module fromTag(CompoundTag tag) {
+        super.fromTag(tag);
+        if (tag.get("settings") instanceof CompoundTag settings && settings.get("groups") instanceof ListTag groups) {
+            for (var item : groups) {
+                if (!(item instanceof CompoundTag group) || !(group.get("settings") instanceof ListTag entries)) continue;
+                for (var entry : entries) {
+                    if (!(entry instanceof CompoundTag old)) continue;
+                    var key = old.get("name");
+                    if (StringTag.valueOf("minimum-activity-score").equals(key) && old.get("value") instanceof IntTag score
+                        && score.intValue() > DungeonActivity.MAX_SCORE) activity.useMaximumScore();
+                    if (StringTag.valueOf("spawner-beam-mode").equals(key) && StringTag.valueOf("NONE").equals(old.get("value")))
+                        spawnerBeams.set(false);
+                    if (StringTag.valueOf("spawner-beam-color").equals(key) && !activeSpawnerColor.wasChanged())
+                        activeSpawnerColor.fromTag(old);
+                    if (StringTag.valueOf("spawner-torch-color").equals(key) && !activity.torchColorSetting().wasChanged())
+                        activity.torchColorSetting().fromTag(old);
+                    if (StringTag.valueOf("torched-spawner-beam-color").equals(key) && !activity.torchColorSetting().wasChanged())
+                        activity.torchColorSetting().fromTag(old);
+                    if (StringTag.valueOf("detect-torched-spawner").equals(key) && !activity.roomLightSetting().wasChanged())
+                        activity.roomLightSetting().fromTag(old);
+                }
+            }
+        }
+        return this;
+    }
+
     // ═══════════════════════════════════════════════════════════════════════════
     // Lifecycle
     // ═══════════════════════════════════════════════════════════════════════════
 
     @Override
     public void onActivate() {
+        resetSpawnerCache(mc.level);
+        activity.clear();
         targets.clear();
         scannedChunks.clear();
         checkedContainers.clear();
@@ -724,14 +765,13 @@ public class DungeonAssistant extends Module {
         spawnerMobGlowingIds.clear();
         checkedEntityIds.clear();
         notifiedAnomalousMinecarts.clear();
-        spawnerTorches.clear();
         activeSpawners.clear();
         spawnerActionBarCooldown = 0;
         brokenChestsCount = 0;
         lootFoundCount    = 0;
         isBreakingChest = false;
         hasPlayedSoundForCurrentScreen = false;
-        GlowingRegistry.clear();
+        GlowingRegistry.clear(DungeonAssistant.class);
 
         if (mc.player != null && mc.level != null) {
             info("§6Dungeon Assistant activated");
@@ -745,11 +785,13 @@ public class DungeonAssistant extends Module {
 
     @Override
     public void onDeactivate() {
+        activity.clear();
         if (isBreaking && mc.gameMode != null) {
             mc.gameMode.stopDestroyBlock();
         }
+        resetSpawnerCache(null);
         restoreSlot();
-        GlowingRegistry.clear();
+        GlowingRegistry.clear(DungeonAssistant.class);
 
         targets.clear();
         scannedChunks.clear();
@@ -762,11 +804,9 @@ public class DungeonAssistant extends Module {
         spawnerMobGlowingIds.clear();
         checkedEntityIds.clear();
         notifiedAnomalousMinecarts.clear();
-        spawnerTorches.clear();
         activeSpawners.clear();
         spawnerActionBarCooldown = 0;
 
-        resetSoftState();
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -803,13 +843,51 @@ public class DungeonAssistant extends Module {
         }
     }
 
+    private void resetSpawnerCache(Object world) {
+        if (activity.enabled()) resetLootTargets();
+        resetSoftState();
+        isBreaking = isBreakingChest = isBreakingEntity = false;
+        blockToBreak = null;
+        entityToBreak = null;
+        breakDelayTimer = 0;
+        checkedContainers.clear();
+        torchSources.clear();
+        spawnerWorld = world;
+        nearbyMobs.clear();
+        localEdits.clear();
+        recognizedRooms.clear();
+        spawnerTorches.clear();
+        spawnerRefresh = 0;
+    }
+
+    private void recordEdit(BlockPos pos, Block block) {
+        if (mc.level == null || mc.level != spawnerWorld || !"minecraft:overworld".equals(lastDimension)) return;
+        localEdits.putLast(pos.immutable(), block);
+        if (localEdits.size() > 8192) localEdits.pollFirstEntry();
+    }
+
+    @EventHandler
+    private void onBreakBlock(BreakBlockEvent event) {
+        if (!event.isCancelled()) recordEdit(event.blockPos, Blocks.AIR);
+    }
+
+    @EventHandler
+    private void onPlaceBlock(PlaceBlockEvent event) {
+        if (!event.isCancelled()) recordEdit(event.blockPos, event.block);
+    }
+
     @EventHandler
     private void onTick(TickEvent.Post event) {
-        if (mc.player == null || mc.level == null) return;
+        if (spawnerWorld != mc.level) resetSpawnerCache(mc.level);
+        if (mc.player == null || mc.level == null) {
+            activity.clear();
+            return;
+        }
         if (performSafetyChecks()) return;
+        if (activity.enabled()) updateScanningLogic();
         updateBreakingLogic();
         updateContainerLogic();
-        updateScanningLogic();
+        if (!activity.enabled()) updateScanningLogic();
     }
 
     @EventHandler
@@ -827,6 +905,7 @@ public class DungeonAssistant extends Module {
 
             AABB renderBox;
             SettingColor color;
+            java.util.UUID minecartId = null;
 
             if (type == TargetType.CHEST_MINECART || type == TargetType.MISROTATED_CHEST_MINECART || type == TargetType.DISPLACED_CHEST_MINECART) {
                 AABB queryBox = new AABB(pos).inflate(0.5);
@@ -835,11 +914,14 @@ public class DungeonAssistant extends Module {
                 if (minecarts.isEmpty()) { toRemove.add(pos); continue; }
 
                 MinecartChest cart = minecarts.get(0);
+                minecartId = cart.getUUID();
                 renderBox = getMinecartChestBox(cart);
                 color = getColor(type);
 
                 if (type == TargetType.MISROTATED_CHEST_MINECART || type == TargetType.DISPLACED_CHEST_MINECART) {
-                    beamsToRender.add(new BeamData(renderBox, color));
+                    SettingColor beamColor = color;
+                    StorageHighlights.INSTANCE.beamEntity(minecartId, renderBox, StorageHighlights.SPECIAL, "DungeonAssistant",
+                        box -> beamsToRender.add(new BeamData(box, beamColor)));
                 }
 
             } else {
@@ -854,43 +936,37 @@ public class DungeonAssistant extends Module {
                 renderBox = createPaddedBox(pos);
                 color = getColor(type);
 
-                if (type == TargetType.SPAWNER && activeSpawners.contains(pos)) {
+                if (type == TargetType.SPAWNER && trackSpawners.get() && activeSpawners.contains(pos)) {
                     color = activeSpawnerColor.get();
                 }
             }
 
             if (color == null) continue;
 
-            if (isSpectral) {
-                int fillAlpha = (type == TargetType.CHEST_MINECART || type == TargetType.MISROTATED_CHEST_MINECART || type == TargetType.DISPLACED_CHEST_MINECART) ? 0 : spectralBlockFillAlpha.get();
-                int outlineAlpha = (type == TargetType.CHEST_MINECART || type == TargetType.MISROTATED_CHEST_MINECART || type == TargetType.DISPLACED_CHEST_MINECART) ? 200 : 0;
-                event.renderer.box(renderBox, withAlpha(color, fillAlpha), withAlpha(color, outlineAlpha), ShapeMode.Sides, 0);
-            } else if (isPulse) {
-                renderPulseBox(event, renderBox, color);
-            } else {
-                renderGlowLayers(event, renderBox, color);
-                event.renderer.box(renderBox, withAlpha(color, 0), color, ShapeMode.Lines, 0);
-            }
+            SettingColor targetColor = color;
+            boolean spectralCart = isSpectral && minecartId != null;
+            java.util.function.Consumer<AABB> draw = box -> {
+                if (spectralCart) {
+                    event.renderer.box(box, withAlpha(targetColor, 0), withAlpha(targetColor, 200), ShapeMode.Sides, 0);
+                } else {
+                    renderBlockHighlight(event, box, targetColor, 255);
+                }
+            };
+            if (type == TargetType.CHEST) StorageHighlights.INSTANCE.highlight(pos, renderBox, StorageHighlights.GENERAL, "DungeonAssistant", draw);
+            else if (minecartId != null) StorageHighlights.INSTANCE.highlightEntity(minecartId, renderBox,
+                type == TargetType.CHEST_MINECART ? StorageHighlights.GENERAL : StorageHighlights.SPECIAL, "DungeonAssistant", draw);
+            else draw.accept(renderBox);
         }
 
         for (BlockPos pos : toRemove) {
             targets.remove(pos);
         }
 
-        if (!spawnerTorches.isEmpty() && trackSpawners.get() && highlightSpawnerTorches.get()) {
-            SettingColor torchColor = spawnerTorchColor.get();
+        if (!spawnerTorches.isEmpty() && showNearbyTorches()) {
+            SettingColor torchColor = activity.color(DungeonActivity.Kind.ROOM_LIGHT);
             for (BlockPos pos : spawnerTorches) {
                 if (!mc.level.getChunkSource().hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) continue;
-                AABB torchBox = createPaddedBox(pos);
-                
-                if (isSpectral) {
-                    event.renderer.box(torchBox, withAlpha(torchColor, spectralBlockFillAlpha.get()), withAlpha(torchColor, 0), ShapeMode.Sides, 0);
-                } else if (isPulse) {
-                    renderPulseBox(event, torchBox, torchColor);
-                } else {
-                    renderGlowLayers(event, torchBox, torchColor);
-                    event.renderer.box(torchBox, withAlpha(torchColor, 0), torchColor, ShapeMode.Lines, 0);
-                }
+                renderBlockHighlight(event, createPaddedBox(pos), torchColor, 255);
             }
         }
 
@@ -948,7 +1024,7 @@ public class DungeonAssistant extends Module {
         }
 
         // Chest Beams Collection
-        if (chestBeamMode.get() != ChestBeamMode.NONE) {
+        if (showChestBeamSettings()) {
             double maxDistSq = Math.pow(range.get() * 16, 2);
             SettingColor beamColor = chestBeamColor.get();
             int minY = chestBeamMinY.get();
@@ -956,7 +1032,7 @@ public class DungeonAssistant extends Module {
             List<BlockPos> chests = targets.entrySet().stream()
                 .filter(e -> e.getValue() == TargetType.CHEST)
                 .map(Map.Entry::getKey)
-                .filter(pos -> pos.distToCenterSqr(com.example.addon.utils.MinecraftCompat.position(mc.player)) <= maxDistSq)
+                .filter(pos -> inHorizontalRange(pos.getX(), pos.getZ(), maxDistSq))
                 .filter(pos -> pos.getY() >= minY)
                 .filter(pos -> mc.level.getChunkSource().hasChunk(pos.getX() >> 4, pos.getZ() >> 4))
                 .filter(pos -> !mc.level.getBlockState(pos).isAir())
@@ -965,30 +1041,86 @@ public class DungeonAssistant extends Module {
 
             if (!chests.isEmpty()) {
                 if (chestBeamMode.get() == ChestBeamMode.NEAREST) {
-                    beamsToRender.add(new BeamData(createPaddedBox(chests.get(0)), beamColor));
+                    BlockPos pos = chests.get(0);
+                    StorageHighlights.INSTANCE.beam(pos, createPaddedBox(pos), StorageHighlights.GENERAL, "DungeonAssistant",
+                        box -> beamsToRender.add(new BeamData(box, beamColor)));
                 } else { // ALL
                     for (BlockPos pos : chests) {
-                        beamsToRender.add(new BeamData(createPaddedBox(pos), beamColor));
+                        StorageHighlights.INSTANCE.beam(pos, createPaddedBox(pos), StorageHighlights.GENERAL, "DungeonAssistant",
+                            box -> beamsToRender.add(new BeamData(box, beamColor)));
                     }
                 }
             }
         }
 
         // Active Spawner Beams Collection
-        if (trackSpawnerMobs.get() && spawnerBeamMode.get() == SpawnerBeamMode.ALL && !activeSpawners.isEmpty()) {
-            SettingColor activeBeamColor = spawnerBeamColor.get();
+        if (!activity.beams() && trackSpawnerMobs.get() && spawnerBeams.get() && !activeSpawners.isEmpty()) {
+            SettingColor activeBeamColor = activeSpawnerColor.get();
             double maxDistSq = Math.pow(range.get() * 16, 2);
             
             for (BlockPos pos : activeSpawners) {
                 if (!mc.level.getChunkSource().hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) continue;
-                if (pos.distToCenterSqr(com.example.addon.utils.MinecraftCompat.position(mc.player)) > maxDistSq) continue;
+                if (!inHorizontalRange(pos.getX(), pos.getZ(), maxDistSq)) continue;
                 if (mc.level.getBlockState(pos).isAir()) continue;
                 
                 beamsToRender.add(new BeamData(createPaddedBox(pos), activeBeamColor));
             }
         }
 
-        renderBeams(event, beamsToRender);
+        renderActivity(event);
+        StorageHighlights.INSTANCE.after(() -> renderBeams(event, beamsToRender));
+    }
+
+    public String activitySummary(boolean hideEmpty) { return activity.summary(mc.level, hideEmpty); }
+
+    private boolean inHorizontalRange(int x, int z, double rangeSq) {
+        double dx = x + 0.5 - mc.player.getX(), dz = z + 0.5 - mc.player.getZ();
+        return dx * dx + dz * dz <= rangeSq;
+    }
+
+    private AABB evidenceBox(Span span) {
+        return new AABB(span.minX(), span.minY(), span.minZ(), span.maxX() + 1, span.maxY() + 1, span.maxZ() + 1);
+    }
+
+    private void renderEvidence(Render3DEvent event, DungeonActivity.Evidence clue, boolean qualified) {
+        SettingColor color = activity.color(clue.kind());
+        if (qualified && activity.evidenceBeams() && clue.shaft() != null) {
+            Span shaft = clue.shaft();
+            renderBeam(event, evidenceBox(shaft), color, shaft.maxY() + 1, mc.level.getMinY() + mc.level.getHeight());
+        }
+        if (!activity.highlight()) return;
+        var b = clue.point();
+        if (clue.kind() == DungeonActivity.Kind.ROOM_LIGHT && showNearbyTorches()
+            && spawnerTorches.contains(new BlockPos(b.x(), b.y(), b.z()))) return;
+        int opacity = activity.evidenceOpacity();
+        boolean path = activity.showPath() && !clue.path().isEmpty();
+        if (path) {
+            for (Span span : clue.path()) renderBlockHighlight(event, evidenceBox(span), color, opacity);
+        }
+        if (!path || activity.showEntrance()) {
+            AABB marker = createPaddedBox(new BlockPos(b.x(), b.y(), b.z()));
+            renderBlockHighlight(event, path ? marker.inflate(0.06) : marker, color, opacity);
+        }
+    }
+
+    private void renderActivity(Render3DEvent event) {
+        for (var clue : activity.previews(mc.level)) renderEvidence(event, clue, false);
+        for (Room room : activity.rooms(mc.level)) {
+            int count = activity.segmented() ? room.evidence().size() : 1;
+            for (var clue : room.routes()) renderEvidence(event, clue, true);
+            for (var clue : room.evidence()) if (clue.path().isEmpty()) renderEvidence(event, clue, true);
+            if (!activity.beams()) continue;
+            for (var p : room.chests()) {
+                BlockPos pos = new BlockPos(p.x(), p.y(), p.z());
+                int height = mc.level.getMinY() + mc.level.getHeight() - p.y();
+                StorageHighlights.INSTANCE.beam(pos, createPaddedBox(pos), StorageHighlights.SPECIAL, "DungeonAssistant", box -> {
+                    for (int i = 0; i < count; i++) {
+                        SettingColor color = activity.color(room.evidence().get(i).kind());
+                        renderBeam(event, box, color, p.y() + height * i / count, p.y() + height * (i + 1) / count);
+                    }
+                });
+            }
+        }
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -1013,18 +1145,19 @@ public class DungeonAssistant extends Module {
             }
             beams = merged;
         }
-        for (BeamData beam : beams) {
-            if (beamStyle.get() == BeamStyle.GUARDIAN) renderGuardianBeam(event, beam.box, beam.color);
-            else                                        renderBoxBeam(event, beam.box, beam.color);
-        }
+        int bottom = mc.level.getMinY();
+        for (BeamData beam : beams) renderBeam(event, beam.box, beam.color, bottom, bottom + mc.level.getHeight());
     }
 
-    private void renderBoxBeam(Render3DEvent event, AABB anchorBox, SettingColor color) {
+    private void renderBeam(Render3DEvent event, AABB box, SettingColor color, int bottom, int top) {
+        if (beamStyle.get() == BeamStyle.GUARDIAN) renderGuardianBeam(event, box, color, bottom, top);
+        else renderBoxBeam(event, box, color, bottom, top);
+    }
+
+    private void renderBoxBeam(Render3DEvent event, AABB anchorBox, SettingColor color, int worldBot, int worldTop) {
         double beamSize = beamWidth.get() / 100.0;
         double centerX  = (anchorBox.minX + anchorBox.maxX) / 2.0;
         double centerZ  = (anchorBox.minZ + anchorBox.maxZ) / 2.0;
-        int    worldBot = mc.level.getMinY();
-        int    worldTop = worldBot + mc.level.getHeight();
         AABB beamBox = new AABB(
             centerX - beamSize, worldBot, centerZ - beamSize,
             centerX + beamSize, worldTop, centerZ + beamSize);
@@ -1039,13 +1172,11 @@ public class DungeonAssistant extends Module {
         }
     }
 
-    private void renderGuardianBeam(Render3DEvent event, AABB anchorBox, SettingColor color) {
+    private void renderGuardianBeam(Render3DEvent event, AABB anchorBox, SettingColor color, int worldBot, int worldTop) {
         if (mc.level == null) return;
 
         double cx = (anchorBox.minX + anchorBox.maxX) / 2.0;
         double cz = (anchorBox.minZ + anchorBox.maxZ) / 2.0;
-        int worldBot = mc.level.getMinY();
-        int worldTop = worldBot + mc.level.getHeight();
 
         double radius  = guardianBeamRadius.get();
         int    strands = guardianStrands.get();
@@ -1090,7 +1221,7 @@ public class DungeonAssistant extends Module {
     // ═══════════════════════════════════════════════════════════════════════════
 
     private void rebuildSpectralRegistry() {
-        GlowingRegistry.clear();
+        GlowingRegistry.clear(DungeonAssistant.class);
         spawnerMobGlowingIds.clear();
         if (renderMode.get() != RenderMode.SPECTRAL) return;
 
@@ -1101,31 +1232,31 @@ public class DungeonAssistant extends Module {
             for (MinecartChest minecart : mc.level.getEntitiesOfClass(MinecartChest.class, searchBox, e -> true)) {
                 TargetType type = getMinecartType(minecart);
                 if (type == TargetType.DISPLACED_CHEST_MINECART && trackAnomalousMinecarts.get()) {
-                    GlowingRegistry.add(minecart.getId(), toArgb(displacedMinecartColor.get()));
+                    GlowingRegistry.add(DungeonAssistant.class, minecart.getId(), toArgb(displacedMinecartColor.get()));
                 } else if (type == TargetType.MISROTATED_CHEST_MINECART && trackAnomalousMinecarts.get()) {
-                    GlowingRegistry.add(minecart.getId(), toArgb(misrotatedMinecartColor.get()));
+                    GlowingRegistry.add(DungeonAssistant.class, minecart.getId(), toArgb(misrotatedMinecartColor.get()));
                 } else if (trackChestMinecarts.get()) {
-                    GlowingRegistry.add(minecart.getId(), toArgb(chestMinecartColor.get()));
+                    GlowingRegistry.add(DungeonAssistant.class, minecart.getId(), toArgb(chestMinecartColor.get()));
                 }
             }
         }
 
         if (trackEndermites.get()) {
             for (Endermite e : endermiteTargets) {
-                if (e.isAlive()) GlowingRegistry.add(e.getId(), toArgb(endermiteColor.get()));
+                if (e.isAlive()) GlowingRegistry.add(DungeonAssistant.class, e.getId(), toArgb(endermiteColor.get()));
             }
         }
 
         if (trackXpOrbs.get()) {
             for (ExperienceOrb orb : xpOrbTargets) {
-                if (orb.isAlive()) GlowingRegistry.add(orb.getId(), toArgb(xpOrbColor.get()));
+                if (orb.isAlive()) GlowingRegistry.add(DungeonAssistant.class, orb.getId(), toArgb(xpOrbColor.get()));
             }
         }
 
         if (trackSpawnerMobs.get()) {
             for (Mob mob : spawnerMobTargets) {
                 if (mob.isAlive()) {
-                    GlowingRegistry.add(mob.getId(), toArgb(spawnerMobColor.get()));
+                    GlowingRegistry.add(DungeonAssistant.class, mob.getId(), toArgb(spawnerMobColor.get()));
                     spawnerMobGlowingIds.add(mob.getId());
                 }
             }
@@ -1136,7 +1267,23 @@ public class DungeonAssistant extends Module {
     // Bloom & Pulse Rendering
     // ═══════════════════════════════════════════════════════════════════════════
 
+    private void renderBlockHighlight(Render3DEvent event, AABB box, SettingColor color, int opacity) {
+        if (renderMode.get() == RenderMode.PULSE) {
+            renderPulseBox(event, box, color, opacity);
+        } else if (opacity > 0 && renderMode.get() == RenderMode.SPECTRAL) {
+            event.renderer.box(box, withAlpha(color, spectralBlockFillAlpha.get() * opacity / 255),
+                withAlpha(color, 0), ShapeMode.Sides, 0);
+        } else {
+            if (opacity > 0) renderGlowLayers(event, box, color, opacity);
+            event.renderer.box(box, withAlpha(color, 0), color, ShapeMode.Lines, 0);
+        }
+    }
+
     private void renderGlowLayers(Render3DEvent event, AABB box, SettingColor color) {
+        renderGlowLayers(event, box, color, 255);
+    }
+
+    private void renderGlowLayers(Render3DEvent event, AABB box, SettingColor color, int opacity) {
         int    layers    = glowLayers.get();
         double spread    = glowSpread.get();
         int    baseAlpha = glowBaseAlpha.get();
@@ -1146,7 +1293,7 @@ public class DungeonAssistant extends Module {
             int    layerAlpha = Math.max(4, (int) (baseAlpha * (1.0 - (double)(i - 1) / layers)));
             event.renderer.box(
                 box.inflate(expansion),
-                withAlpha(color, layerAlpha),
+                withAlpha(color, layerAlpha * opacity / 255),
                 withAlpha(color, 0),
                 ShapeMode.Sides, 0
             );
@@ -1172,18 +1319,22 @@ public class DungeonAssistant extends Module {
     }
 
     private void renderPulseBox(Render3DEvent event, AABB box, SettingColor base) {
+        renderPulseBox(event, box, base, 255);
+    }
+
+    private void renderPulseBox(Render3DEvent event, AABB box, SettingColor base, int opacity) {
         int pa = applyPulse(base.a);
         SettingColor pColor = withAlpha(base, pa);
         int layers = glowLayers.get();
         double spread = glowSpread.get();
-        for (int i = layers; i >= 1; i--) {
+        for (int i = layers; opacity > 0 && i >= 1; i--) {
             double expansion = spread * i;
             double taper = 1.0 - ((double)(i - 1) / layers) * 0.6;
             int layerAlpha = Math.max(4, (int)(pa * taper));
             event.renderer.box(box.inflate(expansion),
-                withAlpha(pColor, layerAlpha), withAlpha(pColor, 0), ShapeMode.Sides, 0);
+                withAlpha(pColor, layerAlpha * opacity / 255), withAlpha(pColor, 0), ShapeMode.Sides, 0);
         }
-        event.renderer.box(box, withAlpha(pColor, pa / 3), pColor, ShapeMode.Both, 0);
+        event.renderer.box(box, withAlpha(pColor, pa * opacity / 255 / 3), pColor, ShapeMode.Both, 0);
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -1206,7 +1357,22 @@ public class DungeonAssistant extends Module {
     // Breaking Logic
     // ═══════════════════════════════════════════════════════════════════════════
 
+    private boolean canContinueBreak(BlockPos pos) {
+        if (isBreakingChest) return autoBreak.get() && canInspect(pos);
+        return autoBreakSpawners.get() && targets.get(pos) == TargetType.SPAWNER
+            && mc.level.getBlockState(pos).is(Blocks.SPAWNER) && !awaitingLoot(pos);
+    }
+
     private void updateBreakingLogic() {
+        if (blockToBreak != null && !mc.level.getBlockState(blockToBreak).isAir() && !canContinueBreak(blockToBreak)) {
+            if (isBreaking) {
+                mc.gameMode.stopDestroyBlock();
+                restoreSlot();
+            }
+            isBreaking = isBreakingChest = false;
+            blockToBreak = null;
+            breakDelayTimer = 0;
+        }
         if (breakDelayTimer > 0) {
             breakDelayTimer--;
             if (breakDelayTimer == 0) {
@@ -1257,8 +1423,10 @@ public class DungeonAssistant extends Module {
                     int pickaxeSlot = findPickaxe();
                     if (pickaxeSlot != -1) mc.player.getInventory().setSelectedSlot(pickaxeSlot);
                 }
-                Rotations.rotate(Rotations.getYaw(blockToBreak), Rotations.getPitch(blockToBreak), () -> {
-                    mc.gameMode.continueDestroyBlock(blockToBreak, Direction.UP);
+                BlockPos breaking = blockToBreak;
+                Rotations.rotate(Rotations.getYaw(breaking), Rotations.getPitch(breaking), () -> {
+                    if (!isBreaking || !breaking.equals(blockToBreak) || !canContinueBreak(breaking)) return;
+                    mc.gameMode.continueDestroyBlock(breaking, Direction.UP);
                     mc.player.swing(InteractionHand.MAIN_HAND);
                 });
             }
@@ -1296,10 +1464,13 @@ public class DungeonAssistant extends Module {
     // ═══════════════════════════════════════════════════════════════════════════
 
     private void updateContainerLogic() {
+        if (wasAutoOpened && lastOpenedContainer != null && !canInspect(lastOpenedContainer)) {
+            resetSoftState();
+            return;
+        }
         if (interactTimeoutTimer > 0) {
             interactTimeoutTimer--;
             if (interactTimeoutTimer == 0 && wasAutoOpened && mc.screen == null) {
-                if (lastOpenedContainer != null) checkedContainers.remove(lastOpenedContainer);
                 if (lastOpenedEntity != null)    checkedEntityIds.remove(lastOpenedEntity.getId());
                 resetSoftState();
             }
@@ -1323,6 +1494,7 @@ public class DungeonAssistant extends Module {
 
                 boolean retriesExhausted = silentSlotReadRetryTimer >= SILENT_SLOT_READ_MAX_RETRIES;
                 if (anyNonEmpty || retriesExhausted) {
+                    rememberInspection();
                     silentFoundWhitelisted = false;
                     for (int i = 0; i < containerSlots; i++) {
                         Item item = silentScreen.getMenu().slots.get(i).getItem().getItem();
@@ -1349,7 +1521,7 @@ public class DungeonAssistant extends Module {
                 if (autoBreak.get()) {
                     if (lastOpenedContainer != null) {
                         blockToBreak = lastOpenedContainer;
-                        removeNeighborFromChecked(lastOpenedContainer);
+                        isBreakingChest = true;
                         breakDelayTimer = getRandomizedDelay(breakDelay.get());
                     } else if (lastOpenedEntity != null) {
                         entityToBreak = lastOpenedEntity;
@@ -1372,6 +1544,7 @@ public class DungeonAssistant extends Module {
             int containerSlots = Math.max(0, numSlots - 36);
 
             if (containerSlots > 0) {
+                rememberInspection();
                 boolean found = false;
                 for (int i = 0; i < containerSlots; i++) {
                     if (whitelistedItems.get().contains(screen.getMenu().slots.get(i).getItem().getItem())) {
@@ -1385,7 +1558,7 @@ public class DungeonAssistant extends Module {
                     if (autoBreak.get()) {
                         if (lastOpenedContainer != null) {
                             blockToBreak = lastOpenedContainer;
-                            removeNeighborFromChecked(lastOpenedContainer);
+                            isBreakingChest = true;
                             breakDelayTimer = getRandomizedDelay(breakDelay.get());
                         } else if (lastOpenedEntity != null) {
                             entityToBreak = lastOpenedEntity;
@@ -1416,7 +1589,7 @@ public class DungeonAssistant extends Module {
             hasPlayedSoundForCurrentScreen = false;
 
             if (autoOpen.get() || autoBreakSpawners.get()) {
-                if (prioritizeSpawners.get() && autoBreakSpawners.get() && isSpawnerInBreakRange()) {
+                if (!activity.enabled() && prioritizeSpawners.get() && autoBreakSpawners.get() && isSpawnerInBreakRange()) {
                     if (runSpawnerCheck()) return;
                     if (autoOpen.get() && runMinecartCheck()) return;
                     if (autoOpen.get() && runChestCheck()) return;
@@ -1432,6 +1605,47 @@ public class DungeonAssistant extends Module {
     // ═══════════════════════════════════════════════════════════════════════════
     // Scanning Logic
     // ═══════════════════════════════════════════════════════════════════════════
+
+    private void resetLootTargets() {
+        targets.entrySet().removeIf(e -> e.getValue() == TargetType.CHEST || e.getValue() == TargetType.SPAWNER);
+        scannedChunks.clear();
+        activeSpawners.clear();
+        spawnerTorches.clear();
+        spawnerRefresh = 0;
+    }
+
+    private void updateLootTargets(int x, int y, int z) {
+        for (Room room : activity.rooms(mc.level)) {
+            var c = room.center();
+            targets.remove(new BlockPos(c.x(), c.y(), c.z()), TargetType.SPAWNER);
+            for (var p : room.chests()) targets.remove(new BlockPos(p.x(), p.y(), p.z()), TargetType.CHEST);
+        }
+        double rangeSq = Math.pow(range.get() * 16, 2);
+        activity.tick(mc.level, scannedChunks, cp -> mc.level.getChunkSource().hasChunk(cp.x(), cp.z()),
+            this::scanActivity, this::evidenceCell, this::routeEvidenceCell, p -> inHorizontalRange(p.x(), p.z(), rangeSq),
+            p -> evidenceCell(p.x(), p.y(), p.z()) == Cell.SPAWNER
+                && !mobsAtSpawner(new BlockPos(p.x(), p.y(), p.z())).isEmpty(),
+            p -> StorageHighlights.INSTANCE.containerKey(new BlockPos(p.x(), p.y(), p.z())), x, y, z,
+            meteordevelopment.meteorclient.systems.modules.Modules.get().get(Tunnelers.class).dungeonDetections());
+        Set<BlockPos> sources = new HashSet<>();
+        for (Room room : activity.rooms(mc.level)) {
+            if (trackChests.get()) {
+                for (var p : room.chests()) targets.put(new BlockPos(p.x(), p.y(), p.z()), TargetType.CHEST);
+            }
+            var c = room.center();
+            if ((trackSpawners.get() || trackSpawnerMobs.get() || autoBreakSpawners.get())
+                && inHorizontalRange(c.x(), c.z(), rangeSq) && activityCell(c.x(), c.y(), c.z()) == Cell.SPAWNER) {
+                BlockPos pos = new BlockPos(c.x(), c.y(), c.z());
+                targets.put(pos, TargetType.SPAWNER);
+                if (showNearbyTorches()) sources.add(pos);
+            }
+        }
+        if (!sources.equals(torchSources)) {
+            torchSources.clear();
+            torchSources.addAll(sources);
+            spawnerRefresh = 0;
+        }
+    }
 
     private void updateScanningLogic() {
         if (mc.level.dimension() == null) return;
@@ -1454,9 +1668,17 @@ public class DungeonAssistant extends Module {
         scanChestMinecarts();
         pruneBlockTargets();
         scanNewChunks(centerChunkX, centerChunkZ);
+        nearbyMobs.clear();
+        if (activity.enabled() && "minecraft:overworld".equals(lastDimension)) {
+            updateLootTargets(playerPos.getX(), playerPos.getY(), playerPos.getZ());
+        }
         scanEndermites();
         scanXpOrbs();
-        scanSpawnerTorches();
+        if (spawnerRefresh-- <= 0) {
+            spawnerRefresh = 19;
+            recognizedRooms.clear();
+            scanSpawnerTorches();
+        }
         scanSpawnerMobs();
         pruneCheckedEntityIds();
         pruneCheckedContainers();
@@ -1485,12 +1707,16 @@ public class DungeonAssistant extends Module {
         for (Map.Entry<BlockPos, TargetType> entry : targets.entrySet()) {
             if (entry.getValue() == TargetType.SPAWNER) {
                 double distSq = entry.getKey().distToCenterSqr(com.example.addon.utils.MinecraftCompat.position(mc.player));
-                if (distSq <= rangeSq && distSq < minDistSq) { minDistSq = distSq; bestPos = entry.getKey(); }
+                if (distSq <= rangeSq && distSq < minDistSq && !awaitingLoot(entry.getKey())) {
+                    minDistSq = distSq;
+                    bestPos = entry.getKey();
+                }
             }
         }
 
         if (bestPos == null) return false;
         blockToBreak    = bestPos;
+        isBreakingChest = false;
         breakDelayTimer = getRandomizedDelay(spawnerBreakDelay.get());
         return true;
     }
@@ -1529,6 +1755,24 @@ public class DungeonAssistant extends Module {
         return true;
     }
 
+    private boolean awaitingLoot(BlockPos spawner) {
+        if (!activity.enabled() || !autoOpen.get() || !trackChests.get()) return false;
+        return DungeonActivity.awaitingLoot(activity.rooms(mc.level),
+            new Point(spawner.getX(), spawner.getY(), spawner.getZ()), p -> {
+                BlockPos pos = new BlockPos(p.x(), p.y(), p.z());
+                return !checkedContainers.contains(pos) && canInspect(pos);
+            });
+    }
+
+    private boolean canInspect(BlockPos pos) {
+        if (!trackChests.get() || targets.get(pos) != TargetType.CHEST
+            || !mc.level.getChunkSource().hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) return false;
+        Block block = mc.level.getBlockState(pos).getBlock();
+        if (!validateBlockType(block, TargetType.CHEST) || localEdits.get(pos) == block) return false;
+        BlockPos partner = StorageHighlights.INSTANCE.adjacentChest(pos);
+        return partner == null || localEdits.get(partner) != block;
+    }
+
     private boolean runChestCheck() {
         if (!trackChests.get()) return false;
 
@@ -1537,24 +1781,13 @@ public class DungeonAssistant extends Module {
             .map(Map.Entry::getKey)
             .filter(pos -> !checkedContainers.contains(pos))
             .filter(pos -> Math.sqrt(pos.distToCenterSqr(com.example.addon.utils.MinecraftCompat.position(mc.player))) <= 4.5)
+            .filter(this::canInspect)
             .sorted(Comparator.comparingDouble(pos -> pos.distToCenterSqr(com.example.addon.utils.MinecraftCompat.position(mc.player))))
             .toList();
 
         if (nearbyChests.isEmpty()) return false;
 
         BlockPos pos   = nearbyChests.get(0);
-        Block    block = mc.level.getBlockState(pos).getBlock();
-
-        checkedContainers.add(pos);
-        if (block == Blocks.CHEST || block == Blocks.TRAPPED_CHEST || isCopperChestBlock(block)) {
-            for (Direction dir : new Direction[]{Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST}) {
-                BlockPos neighbor = pos.relative(dir);
-                if (mc.level.getBlockState(neighbor).getBlock() == block) {
-                    checkedContainers.add(neighbor);
-                    break;
-                }
-            }
-        }
 
         lastOpenedContainer  = pos;
         lastOpenedEntity     = null;
@@ -1562,6 +1795,7 @@ public class DungeonAssistant extends Module {
         interactTimeoutTimer = INTERACT_TIMEOUT_TICKS;
 
         Rotations.rotate(Rotations.getYaw(pos), Rotations.getPitch(pos), () -> {
+            if (!wasAutoOpened || !pos.equals(lastOpenedContainer) || !canInspect(pos)) return;
             BlockHitResult hit = new BlockHitResult(Vec3.atCenterOf(pos), Direction.UP, pos, false);
             mc.gameMode.useItemOn(mc.player, InteractionHand.MAIN_HAND, hit);
             mc.player.swing(InteractionHand.MAIN_HAND);
@@ -1574,12 +1808,13 @@ public class DungeonAssistant extends Module {
     // ═══════════════════════════════════════════════════════════════════════════
 
     private void resetScanningState() {
+        activity.clear();
         targets.clear();
         scannedChunks.clear();
         checkedContainers.clear();
         checkedEntityIds.clear();
         notifiedAnomalousMinecarts.clear();
-        GlowingRegistry.clear();
+        GlowingRegistry.clear(DungeonAssistant.class);
         activeSpawners.clear();
     }
 
@@ -1604,9 +1839,9 @@ public class DungeonAssistant extends Module {
             currentIds.add(endermite.getId());
 
             if (isSpectral) {
-                GlowingRegistry.add(endermite.getId(), toArgb(endermiteColor.get()));
+                GlowingRegistry.add(DungeonAssistant.class, endermite.getId(), toArgb(endermiteColor.get()));
             } else {
-                GlowingRegistry.remove(endermite.getId());
+                GlowingRegistry.remove(DungeonAssistant.class, endermite.getId());
             }
 
             if (notifiedEndermites.add(endermite.getId())) {
@@ -1628,16 +1863,16 @@ public class DungeonAssistant extends Module {
         for (ExperienceOrb orb : mc.level.getEntitiesOfClass(ExperienceOrb.class, searchBox, e -> true)) {
             xpOrbTargets.add(orb);
             if (isSpectral) {
-                GlowingRegistry.add(orb.getId(), toArgb(xpOrbColor.get()));
+                GlowingRegistry.add(DungeonAssistant.class, orb.getId(), toArgb(xpOrbColor.get()));
             } else {
-                GlowingRegistry.remove(orb.getId());
+                GlowingRegistry.remove(DungeonAssistant.class, orb.getId());
             }
         }
     }
 
     private void scanSpawnerTorches() {
         spawnerTorches.clear();
-        if (!trackSpawners.get() || !highlightSpawnerTorches.get()) return;
+        if (!showNearbyTorches()) return;
 
         for (Map.Entry<BlockPos, TargetType> entry : targets.entrySet()) {
             if (entry.getValue() != TargetType.SPAWNER) continue;
@@ -1648,6 +1883,7 @@ public class DungeonAssistant extends Module {
                 for (int y = -5; y <= 5; y++) {
                     for (int z = -5; z <= 5; z++) {
                         BlockPos pos = spawnerPos.offset(x, y, z);
+                        if (!mc.level.getChunkSource().hasChunk(pos.getX() >> 4, pos.getZ() >> 4)) continue;
                         Block    b   = mc.level.getBlockState(pos).getBlock();
                         if (b == Blocks.TORCH || b == Blocks.WALL_TORCH
                                 || b == Blocks.SOUL_TORCH || b == Blocks.SOUL_WALL_TORCH) {
@@ -1659,13 +1895,18 @@ public class DungeonAssistant extends Module {
         }
     }
 
+    private List<Mob> mobsAtSpawner(BlockPos pos) {
+        return nearbyMobs.computeIfAbsent(pos, p -> mc.level.getEntitiesOfClass(Mob.class, new AABB(p).inflate(5),
+            mob -> mob.isAlive() && p.distToCenterSqr(com.example.addon.utils.MinecraftCompat.position(mob)) <= 25));
+    }
+
     private void scanSpawnerMobs() {
         spawnerMobTargets.clear();
         if (!trackSpawnerMobs.get() || mc.level == null || mc.player == null) {
             notifiedSpawnerMobs.clear();
             activeSpawners.clear();
             for (Integer id : spawnerMobGlowingIds) {
-                GlowingRegistry.remove(id);
+                GlowingRegistry.remove(DungeonAssistant.class, id);
             }
             spawnerMobGlowingIds.clear();
             return;
@@ -1685,28 +1926,24 @@ public class DungeonAssistant extends Module {
         Set<BlockPos> newActiveSpawners = new HashSet<>();
 
         for (BlockPos spawnerPos : spawnerPositions) {
-            AABB searchBox = new AABB(spawnerPos).inflate(5);
-            boolean hasMobs = false;
-            
-            for (Mob mob : mc.level.getEntitiesOfClass(Mob.class, searchBox, e -> true)) {
-                if (spawnerPos.distToCenterSqr(com.example.addon.utils.MinecraftCompat.position(mob)) <= 25) { // 5 blocks radius squared
-                    spawnerMobTargets.add(mob);
-                    currentIds.add(mob.getId());
-                    hasMobs = true;
-
-                    if (isSpectral) {
-                        GlowingRegistry.add(mob.getId(), toArgb(spawnerMobColor.get()));
-                        newGlowingIds.add(mob.getId());
-                    }
-
-                    if (notifiedSpawnerMobs.add(mob.getId())) {
-                        info("§cMob activity detected near a spawner!");
-                    }
+            var mobs = mobsAtSpawner(spawnerPos);
+            for (Mob mob : mobs) {
+                spawnerMobTargets.add(mob);
+                currentIds.add(mob.getId());
+                if (isSpectral) {
+                    GlowingRegistry.add(DungeonAssistant.class, mob.getId(), toArgb(spawnerMobColor.get()));
+                    newGlowingIds.add(mob.getId());
                 }
+                if (notifiedSpawnerMobs.add(mob.getId())) info("§cMob activity detected near a spawner!");
             }
             
-            if (hasMobs) {
-                // Check for nearby chests to prevent false flags
+            if (!mobs.isEmpty()) {
+                if (activity.enabled() || ("minecraft:overworld".equals(lastDimension) && recognizedRooms.computeIfAbsent(spawnerPos,
+                    p -> DungeonActivity.recognizedSpawner(this::activityCell, p.getX(), p.getY(), p.getZ())))) {
+                    newActiveSpawners.add(spawnerPos);
+                    continue;
+                }
+                if (!trackChests.get()) continue;
                 boolean hasChestNearby = false;
                 double chestRadiusSq = Math.pow(spawnerChestRadius.get(), 2);
                 
@@ -1751,14 +1988,14 @@ public class DungeonAssistant extends Module {
         if (isSpectral) {
             for (Integer id : spawnerMobGlowingIds) {
                 if (!newGlowingIds.contains(id)) {
-                    GlowingRegistry.remove(id);
+                    GlowingRegistry.remove(DungeonAssistant.class, id);
                 }
             }
             spawnerMobGlowingIds.clear();
             spawnerMobGlowingIds.addAll(newGlowingIds);
         } else {
             for (Integer id : spawnerMobGlowingIds) {
-                GlowingRegistry.remove(id);
+                GlowingRegistry.remove(DungeonAssistant.class, id);
             }
             spawnerMobGlowingIds.clear();
         }
@@ -1812,7 +2049,91 @@ public class DungeonAssistant extends Module {
         scanChunk(mc.level.getChunk(cx, cz));
         scanBlockEntitiesInChunk(mc.level.getChunk(cx, cz));
         scannedChunks.add(cp);
+        if (activity.enabled() && "minecraft:overworld".equals(lastDimension)) activity.discover(mc.level, cp);
         return true;
+    }
+
+    private List<Room> scanActivity(ChunkPos cp) {
+        LevelChunk chunk = mc.level.getChunk(cp.x(), cp.z());
+        LevelChunkSection[] sections = chunk.getSections();
+        List<Room> rooms = new ArrayList<>();
+        for (int i = 0; i < sections.length; i++) {
+            int bottom = (chunk.getMinSectionY() + i) * 16;
+            if (bottom >= dungeonYLevel.get()) break;
+            LevelChunkSection section = sections[i];
+            if (section == null || !section.maybeHas(s -> s.is(Blocks.MOSSY_COBBLESTONE) || s.is(Blocks.COBBLESTONE))) continue;
+            DungeonActivity.scanSection((x, y, z) -> {
+                Block block = section.getBlockState(x, y, z).getBlock();
+                return block == Blocks.MOSSY_COBBLESTONE || block == Blocks.COBBLESTONE;
+            }, this::evidenceCell, cp.x() << 4, bottom, dungeonYLevel.get(), cp.z() << 4, rooms);
+        }
+        return rooms;
+    }
+
+    private Cell evidenceCell(int x, int y, int z) {
+        return evidenceCell(x, y, z, true);
+    }
+
+    private Cell routeEvidenceCell(int x, int y, int z) {
+        return evidenceCell(x, y, z, false);
+    }
+
+    private Cell evidenceCell(int x, int y, int z, boolean limitY) {
+        Cell cell = activityCell(x, y, z, limitY);
+        if (cell == Cell.UNKNOWN || cell == Cell.CHEST || localEdits.isEmpty() || !activity.ignoreOwnEdits()) return cell;
+        BlockPos pos = new BlockPos(x, y, z);
+        Block expected = localEdits.get(pos);
+        if (expected == null) return cell;
+        if (mc.level.getBlockState(pos).getBlock() == expected) return Cell.LOCAL_EDIT;
+        localEdits.remove(pos);
+        return cell;
+    }
+
+    private Cell activityCell(int x, int y, int z) {
+        return activityCell(x, y, z, true);
+    }
+
+    private Cell activityCell(int x, int y, int z, boolean limitY) {
+        if (limitY && y > dungeonYLevel.get() || y < mc.level.getMinY() || y >= mc.level.getMinY() + mc.level.getHeight()
+            || !mc.level.getChunkSource().hasChunk(x >> 4, z >> 4)) return Cell.UNKNOWN;
+        BlockPos pos = new BlockPos(x, y, z);
+        BlockState state = mc.level.getBlockState(pos);
+        Block block = state.getBlock();
+        if (state.isAir()) return Cell.AIR;
+        if (block == Blocks.COBBLESTONE) return Cell.COBBLE;
+        if (block == Blocks.MOSSY_COBBLESTONE) return Cell.MOSSY;
+        if (block == Blocks.SPAWNER) return Cell.SPAWNER;
+        if (state.hasBlockEntity() && validateBlockType(block, TargetType.CHEST)) return Cell.CHEST;
+        if (block == Blocks.ENDER_CHEST) return Cell.ENDER_CHEST;
+        if (block == Blocks.LADDER) return Cell.LADDER;
+        if (isActivityLight(block) && state.getLightEmission() > 0
+            && mc.level.getBrightness(net.minecraft.world.level.LightLayer.BLOCK, pos) > 0) return Cell.TORCH;
+        if (block == Blocks.DIRT || block == Blocks.NETHERRACK || block == Blocks.COBBLED_DEEPSLATE) return Cell.FILL;
+        if (block == Blocks.HOPPER) return Cell.HOPPER;
+        if (isActivityUtility(block)) return Cell.PLAYER_BLOCK;
+        if (block == Blocks.WATER) return Cell.WATER;
+        return state.isRedstoneConductor(mc.level, pos) ? Cell.SOLID : Cell.OTHER;
+    }
+
+    private static boolean isActivityLight(Block block) {
+        return block == Blocks.TORCH || block == Blocks.WALL_TORCH || block == Blocks.SOUL_TORCH
+            || block == Blocks.SOUL_WALL_TORCH || block == Blocks.REDSTONE_TORCH || block == Blocks.REDSTONE_WALL_TORCH
+            || block == Blocks.LANTERN || block == Blocks.SOUL_LANTERN || block == Blocks.GLOWSTONE
+            || block == Blocks.SEA_LANTERN || block == Blocks.SHROOMLIGHT || block == Blocks.REDSTONE_LAMP
+            || block == Blocks.END_ROD || block == Blocks.CAMPFIRE || block == Blocks.SOUL_CAMPFIRE
+            || block instanceof net.minecraft.world.level.block.CandleBlock || block instanceof net.minecraft.world.level.block.CandleCakeBlock;
+    }
+
+    private static boolean isActivityUtility(Block block) {
+        return block == Blocks.CRAFTING_TABLE || block == Blocks.FURNACE || block == Blocks.BLAST_FURNACE
+            || block == Blocks.SMOKER || block == Blocks.BARREL || block == Blocks.BREWING_STAND
+            || block == Blocks.DISPENSER || block == Blocks.DROPPER || block == Blocks.ANVIL
+            || block == Blocks.CHIPPED_ANVIL || block == Blocks.DAMAGED_ANVIL || block == Blocks.ENCHANTING_TABLE
+            || block == Blocks.SMITHING_TABLE || block == Blocks.CARTOGRAPHY_TABLE || block == Blocks.STONECUTTER
+            || block == Blocks.LOOM || block == Blocks.GRINDSTONE || block == Blocks.LECTERN
+            || block == Blocks.CRAFTER || block == Blocks.CHISELED_BOOKSHELF || block == Blocks.DECORATED_POT
+            || block == Blocks.JUKEBOX || block == Blocks.NOTE_BLOCK || block == Blocks.BEACON
+            || block instanceof net.minecraft.world.level.block.BedBlock || block instanceof net.minecraft.world.level.block.ShulkerBoxBlock;
     }
 
     private void scanChunk(LevelChunk chunk) {
@@ -1849,7 +2170,9 @@ public class DungeonAssistant extends Module {
                         Block      block    = state.getBlock();
                         BlockPos   blockPos = new BlockPos((currentChunkPos.x() << 4) + x, worldY, (currentChunkPos.z() << 4) + z);
 
-                        if (doCustomBlocks && filter.contains(block)) targets.put(blockPos, TargetType.CUSTOM_BLOCK);
+                        if (doCustomBlocks && filter.contains(block) && !(activity.enabled()
+                            && (block == Blocks.SPAWNER || validateBlockType(block, TargetType.CHEST))))
+                            targets.put(blockPos, TargetType.CUSTOM_BLOCK);
                         if (doMisrotated && block == Blocks.DEEPSLATE
                                 && state.hasProperty(BlockStateProperties.AXIS)
                                 && state.getValue(BlockStateProperties.AXIS) != Axis.Y) {
@@ -1868,13 +2191,14 @@ public class DungeonAssistant extends Module {
     }
 
     private void scanBlockEntitiesInChunk(LevelChunk chunk) {
+        if (activity.enabled()) return;
         int maxY = dungeonYLevel.get(); 
 
         for (BlockEntity be : chunk.getBlockEntities().values()) {
             BlockPos pos = be.getBlockPos();
             if (pos.getY() > maxY) continue;
 
-            if ((trackSpawners.get() || autoBreakSpawners.get()) && be instanceof SpawnerBlockEntity) {
+            if ((trackSpawners.get() || trackSpawnerMobs.get() || autoBreakSpawners.get()) && be instanceof SpawnerBlockEntity) {
                 targets.put(pos, TargetType.SPAWNER);
             } else if (trackChests.get()) {
                 Block block = mc.level.getBlockState(pos).getBlock();
@@ -1968,8 +2292,8 @@ public class DungeonAssistant extends Module {
             if (targetType != null) {
                 targets.put(pos, targetType);
                 
-                if (isSpectral) GlowingRegistry.add(minecart.getId(), color);
-                else GlowingRegistry.remove(minecart.getId());
+                if (isSpectral) GlowingRegistry.add(DungeonAssistant.class, minecart.getId(), color);
+                else GlowingRegistry.remove(DungeonAssistant.class, minecart.getId());
 
                 if (targetType == TargetType.DISPLACED_CHEST_MINECART || targetType == TargetType.MISROTATED_CHEST_MINECART) {
                     if (notifiedAnomalousMinecarts.add(minecart.getId())) {
@@ -2040,7 +2364,8 @@ public class DungeonAssistant extends Module {
 
     private void pruneCheckedContainers() {
         if (checkedContainers.isEmpty()) return;
-        checkedContainers.removeIf(pos -> !targets.containsKey(pos));
+        checkedContainers.removeIf(pos -> mc.level.getChunkSource().hasChunk(pos.getX() >> 4, pos.getZ() >> 4)
+            && !validateBlockType(mc.level.getBlockState(pos).getBlock(), TargetType.CHEST));
     }
 
     private void cleanupDistantTargets(BlockPos playerPos) {
@@ -2059,17 +2384,11 @@ public class DungeonAssistant extends Module {
         });
     }
 
-    private void removeNeighborFromChecked(BlockPos pos) {
-        if (pos == null || mc.level == null) return;
-        Block block = mc.level.getBlockState(pos).getBlock();
-        if (block != Blocks.CHEST && block != Blocks.TRAPPED_CHEST && !isCopperChestBlock(block)) return;
-        for (Direction dir : new Direction[]{Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST}) {
-            BlockPos neighbor = pos.relative(dir);
-            if (mc.level.getBlockState(neighbor).getBlock() == block) {
-                checkedContainers.remove(neighbor);
-                break;
-            }
-        }
+    private void rememberInspection() {
+        if (lastOpenedContainer == null) return;
+        checkedContainers.add(lastOpenedContainer);
+        BlockPos partner = StorageHighlights.INSTANCE.adjacentChest(lastOpenedContainer);
+        if (partner != null) checkedContainers.add(partner);
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -2193,6 +2512,7 @@ public class DungeonAssistant extends Module {
 
         double rangeSq = Math.pow(range.get() * 16.0, 2);
         int count = 0;
+        Set<BlockPos> containers = new HashSet<>();
 
         for (Map.Entry<BlockPos, TargetType> entry : targets.entrySet()) {
             BlockPos pos = entry.getKey();
@@ -2209,6 +2529,7 @@ public class DungeonAssistant extends Module {
                 if (!validateBlockType(currentBlock, type)) continue;
             }
 
+            if (type == TargetType.CHEST && !containers.add(StorageHighlights.INSTANCE.containerKey(pos))) continue;
             count++;
         }
 
@@ -2224,6 +2545,7 @@ public class DungeonAssistant extends Module {
 
         if (mc.player == null || mc.level == null) return counts;
 
+        Set<BlockPos> containers = new HashSet<>();
         double rangeSq = Math.pow(range.get() * 16.0, 2);
 
         for (Map.Entry<BlockPos, TargetType> entry : targets.entrySet()) {
@@ -2241,6 +2563,7 @@ public class DungeonAssistant extends Module {
                 if (!validateBlockType(currentBlock, type)) continue;
             }
 
+            if (type == TargetType.CHEST && !containers.add(StorageHighlights.INSTANCE.containerKey(pos))) continue;
             counts.put(type, counts.get(type) + 1);
         }
 

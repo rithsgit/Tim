@@ -8,14 +8,11 @@
     "EndGatewayBlockEntityAccessor",
     "PortalMakerMixin",
     "AbstractClientPlayerEntityMixin",
-    "InteractionAccessor",
     "PlayerInventoryAccessor",
     "PortalTrackerMixin"
   ],
   "client": [
     "ChunkBatchSizeCalculatorMixin",
-    "DatamineMixin",
-    "DatamineWorldMixin",
     "ElytraAssistantMixin",
     "ElytraAssistantSwingMixin",
     "EntityGlowingColorMixin",
@@ -44,6 +41,8 @@
     "MixinSignBlockEntityRenderer",
     "PlayerEntityRendererMixin",
     "RecipeBookWidgetAccessor",
+    "RegistryModuleMixin",
+    "RegistrySettingMixin",
     "SettingTitleAccessor",
     "SpriteContentsAccessor",
     "ThirdSightCameraMixin",

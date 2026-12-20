@@ -194,7 +194,7 @@ public class CityAssistantHud extends HudElement {
     );
 
     private final Setting<Boolean> showPortals = sgCategories.add(new BoolSetting.Builder()
-        .name("show-portals").description("Track Reinforced Deepslate portal frames.").defaultValue(true).build()
+        .name("show-portals").description("Reserved for portal-frame tracking.").defaultValue(true).visible(() -> false).build()
     );
 
     private final Setting<SettingColor> warningColor = sgWarnings.add(new ColorSetting.Builder()
@@ -224,10 +224,11 @@ public class CityAssistantHud extends HudElement {
 
     @Override
     public void render(HudRenderer renderer) {
-        if (mc.player == null) { setSize(0, 0); return; }
+        boolean inEditor = isInEditor();
+        if (mc.player == null && !inEditor) { setSize(0, 0); return; }
 
         CityAssistant module = Modules.get().get(CityAssistant.class);
-        if (module == null || !module.isActive()) { setSize(0, 0); return; }
+        if (module == null || (!module.isActive() && !inEditor)) { setSize(0, 0); return; }
 
         List<CityStat> stats = module.getStats();
         boolean showText = displayMode.get() == DisplayMode.Vertical && labelMode.get() != LabelMode.Icon;
@@ -243,9 +244,10 @@ public class CityAssistantHud extends HudElement {
         if (showDisabledShriekers.get())     addStat(rows, stats.get(6), showText);
         if (showActiveSensors.get())         addStat(rows, stats.get(7), showText);
         if (showSensors.get())               addStat(rows, stats.get(8), showText);
-        if (showPortals.get())               addStat(rows, stats.get(9), showText);
-
-        if (rows.isEmpty()) { setSize(0, 0); return; }
+        if (rows.isEmpty()) {
+            if (!inEditor) { setSize(0, 0); return; }
+            rows.add(new StatRow(ItemStack.EMPTY, "", "City Assistant: no stats enabled", valueColor.get()));
+        }
 
         if (displayMode.get() == DisplayMode.Flat) {
             renderFlat(renderer, rows);
@@ -255,7 +257,7 @@ public class CityAssistantHud extends HudElement {
     }
 
     private void addStat(List<StatRow> rows, CityStat stat, boolean showText) {
-        if (stat.count() == 0 && hideEmpty.get()) return;
+        if (!HudVisibility.showCount(true, hideEmpty.get(), isInEditor(), stat.count())) return;
 
         SettingColor col = switch (stat.severity()) {
             case Warning -> warningColor.get();

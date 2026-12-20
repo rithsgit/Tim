@@ -529,7 +529,8 @@ public class SafetyNet extends Module {
     }
 
     public boolean monitoringCurrentDimension() {
-        return isActive() && mc.level != null && isInValidDimension();
+        return isActive() && mc.level != null && isInValidDimension()
+            && (warnEnabled.get() || disconnectEnabled.get() || platformEnabled.get());
     }
 
     private int getEffectiveWarnY() {

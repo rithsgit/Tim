@@ -1,5 +1,6 @@
 package com.example.addon.utils;
 
+import meteordevelopment.meteorclient.events.game.GameLeftEvent;
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.orbit.EventHandler;
@@ -23,11 +24,8 @@ public final class PingTracker {
     private static final long SAMPLE_MAX_AGE_MS = 6000;
     private static final int SAMPLE_COUNT = 4;
 
-    private final long[] samples = new long[SAMPLE_COUNT];
-    private int sampleIndex;
-    private int sampleSize;
-    private volatile long lastSampleAtMs;
-    private volatile long pendingStartMs;
+    private final Samples samples = new Samples();
+    private long pendingStartMs;
     private volatile long lastRequestMs;
     private long lastSendMs;
 
@@ -44,27 +42,24 @@ public final class PingTracker {
 
     /** Smoothed ping in ms, falling back to the tab-list latency, or -1 when unknown. */
     public int getPing() {
-        long age = nowMs() - lastSampleAtMs;
-        synchronized (samples) {
-            if (sampleSize > 0 && age <= SAMPLE_MAX_AGE_MS) {
-                long sum = 0;
-                for (int i = 0; i < sampleSize; i++) sum += samples[i];
-                return (int) Math.round((double) sum / sampleSize);
-            }
-        }
+        int average = samples.average(nowMs());
+        if (average >= 0) return average;
 
         if (mc.player == null || mc.getNetworkHandler() == null) return -1;
         PlayerListEntry entry = mc.getNetworkHandler().getPlayerListEntry(mc.player.getUuid());
         return entry != null && entry.getLatency() > 0 ? entry.getLatency() : -1;
     }
 
-    private void reset() {
+    @EventHandler
+    private void onGameLeft(GameLeftEvent event) {
+        reset();
+    }
+
+    private synchronized void reset() {
         pendingStartMs = 0;
-        lastSampleAtMs = 0;
-        synchronized (samples) {
-            sampleIndex = 0;
-            sampleSize = 0;
-        }
+        lastRequestMs = 0;
+        lastSendMs = 0;
+        samples.clear();
     }
 
     @EventHandler
@@ -76,28 +71,54 @@ public final class PingTracker {
 
         long now = nowMs();
         if (now - lastRequestMs > ACTIVE_WINDOW_MS) return;
-        if (pendingStartMs != 0 && now - pendingStartMs < REPLY_TIMEOUT_MS) return;
-        if (now - lastSendMs < SEND_INTERVAL_MS) return;
-
-        lastSendMs = now;
-        pendingStartMs = now;
+        synchronized (this) {
+            if (pendingStartMs != 0 && now - pendingStartMs < REPLY_TIMEOUT_MS) return;
+            if (now - lastSendMs < SEND_INTERVAL_MS) return;
+            lastSendMs = now;
+            pendingStartMs = now;
+        }
         mc.getNetworkHandler().sendPacket(new QueryPingC2SPacket(now));
     }
 
     @EventHandler
     private void onPacketReceive(PacketEvent.Receive event) {
         if (!(event.packet instanceof PingResultS2CPacket packet)) return;
+        receive(packet.startTime());
+    }
 
-        long start = pendingStartMs;
-        if (start == 0 || packet.startTime() != start) return;
-
+    private synchronized void receive(long start) {
+        if (start == 0 || start != pendingStartMs) return;
         long now = nowMs();
         pendingStartMs = 0;
-        lastSampleAtMs = now;
-        synchronized (samples) {
-            samples[sampleIndex] = Math.max(0, now - start);
-            sampleIndex = (sampleIndex + 1) % SAMPLE_COUNT;
-            if (sampleSize < SAMPLE_COUNT) sampleSize++;
+        if (now - start < REPLY_TIMEOUT_MS) samples.add(now, Math.max(0, now - start));
+    }
+
+    static final class Samples {
+        private final long[] values = new long[SAMPLE_COUNT];
+        private final long[] times = new long[SAMPLE_COUNT];
+        private int next;
+        private int size;
+
+        synchronized void add(long now, long latency) {
+            times[next] = now;
+            values[next] = latency;
+            next = (next + 1) % SAMPLE_COUNT;
+            if (size < SAMPLE_COUNT) size++;
+        }
+
+        synchronized int average(long now) {
+            long sum = 0;
+            int count = 0;
+            for (int i = 0; i < size; i++) {
+                if (now - times[i] > SAMPLE_MAX_AGE_MS) continue;
+                sum += values[i];
+                count++;
+            }
+            return count == 0 ? -1 : (int) Math.round((double) sum / count);
+        }
+
+        synchronized void clear() {
+            next = size = 0;
         }
     }
 }

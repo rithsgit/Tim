@@ -95,6 +95,10 @@ public class DungeonAssistantHud extends HudElement {
     private final Setting<Boolean> showSpawners = sgGeneral.add(new BoolSetting.Builder().name("show-spawners").defaultValue(true).build());
     private final Setting<Boolean> showChests = sgGeneral.add(new BoolSetting.Builder().name("show-chests").defaultValue(true).build());
     private final Setting<Boolean> showMinecarts = sgGeneral.add(new BoolSetting.Builder().name("show-minecarts").defaultValue(true).build());
+    private final Setting<Boolean> showActivity = sgGeneral.add(new BoolSetting.Builder().name("show-activity").defaultValue(true).build());
+
+    private final Setting<Boolean> hideEmpty = sgGeneral.add(new BoolSetting.Builder()
+        .name("hide-empty").description("Hide stats that have a count of 0.").defaultValue(true).build());
 
     private final Setting<Boolean> showBackground = sgGeneral.add(new BoolSetting.Builder()
         .name("background")
@@ -153,12 +157,10 @@ public class DungeonAssistantHud extends HudElement {
     @Override
     public void render(HudRenderer renderer) {
         DungeonAssistant module = Modules.get().get(DungeonAssistant.class);
-        if (module == null || !module.isActive()) {
-            if (isInEditor()) {
-                renderDummy(renderer);
-            } else {
-                setSize(0, 0);
-            }
+        boolean inEditor = isInEditor();
+        if (module == null || (!module.isActive() && !inEditor)) {
+            if (inEditor) renderDummy(renderer);
+            else setSize(0, 0);
             return;
         }
 
@@ -166,29 +168,31 @@ public class DungeonAssistantHud extends HudElement {
         List<Stat> stats = new ArrayList<>();
 
         int spawnerCount = counts.getOrDefault(DungeonAssistant.TargetType.SPAWNER, 0);
-        if (showSpawners.get() && spawnerCount > 0) stats.add(new Stat("Spawners: ", String.valueOf(spawnerCount), spawnerColor.get(), new ItemStack(Items.SPAWNER)));
+        if (HudVisibility.showCount(showSpawners.get(), hideEmpty.get(), inEditor, spawnerCount)) stats.add(new Stat("Spawners: ", String.valueOf(spawnerCount), spawnerColor.get(), new ItemStack(Items.SPAWNER)));
         
         int chestCount = counts.getOrDefault(DungeonAssistant.TargetType.CHEST, 0);
-        if (showChests.get() && chestCount > 0) stats.add(new Stat("Chests: ", String.valueOf(chestCount), chestColor.get(), new ItemStack(Items.CHEST)));
+        if (HudVisibility.showCount(showChests.get(), hideEmpty.get(), inEditor, chestCount)) stats.add(new Stat("Chests: ", String.valueOf(chestCount), chestColor.get(), new ItemStack(Items.CHEST)));
         
         int minecartCount = counts.getOrDefault(DungeonAssistant.TargetType.CHEST_MINECART, 0);
-        if (showMinecarts.get() && minecartCount > 0) stats.add(new Stat("Minecarts: ", String.valueOf(minecartCount), minecartColor.get(), new ItemStack(Items.CHEST_MINECART)));
+        if (HudVisibility.showCount(showMinecarts.get(), hideEmpty.get(), inEditor, minecartCount)) stats.add(new Stat("Minecarts: ", String.valueOf(minecartCount), minecartColor.get(), new ItemStack(Items.CHEST_MINECART)));
 
-        if (stats.isEmpty()) { setSize(0, 0); return; }
+        String activity = module.activitySummary(hideEmpty.get());
+        if (showActivity.get() && activity != null) stats.add(new Stat("Activity: ", activity, valueColor.get(), new ItemStack(Items.MOSSY_COBBLESTONE)));
+
+        if (stats.isEmpty()) {
+            if (inEditor) renderDummy(renderer);
+            else setSize(0, 0);
+            return;
+        }
 
         if (layout.get() == Layout.Inline) renderInline(renderer, stats);
         else renderStacked(renderer, stats, layout.get() == Layout.StackedIcons);
     }
 
     private void renderDummy(HudRenderer renderer) {
-        double s = scale.get();
-        boolean shadow = textShadow.get();
-        String text = "Dungeon Assistant: Idle";
-        double w = renderer.textWidth(text, shadow, HudAppearance.textScale(s, textScale.get())) + 8 * s;
-        double h = renderer.textHeight(shadow, HudAppearance.textScale(s, textScale.get())) + 4 * s;
-        setSize(w, h);
-        if (showBackground.get()) renderer.quad(x, y, w, h, backgroundColor.get());
-        renderer.text(text, x + 4 * s, y + 2 * s, labelColor.get(), shadow, HudAppearance.textScale(s, textScale.get()));
+        HudAppearance.Size size = HudAppearance.renderPlaceholder(renderer, x, y, scale.get(), textScale.get(),
+            paddingScale.get(), textShadow.get(), showBackground.get(), backgroundColor.get(), labelColor.get(), "Dungeon Assistant: Idle");
+        setSize(size.width(), size.height());
     }
 
     private void renderInline(HudRenderer renderer, List<Stat> stats) {

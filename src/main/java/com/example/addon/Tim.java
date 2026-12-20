@@ -29,7 +29,6 @@ import com.example.addon.hud.WaypearlMessengerHud;
 import com.example.addon.modules.exploration.Baromine;
 import com.example.addon.modules.exploration.ChambersAssistant;
 import com.example.addon.modules.exploration.CityAssistant;
-import com.example.addon.modules.exploration.Datamine;
 import com.example.addon.modules.exploration.DungeonAssistant;
 import com.example.addon.modules.exploration.EightToOne;
 import com.example.addon.modules.exploration.Gatekeeper;
@@ -69,6 +68,8 @@ import com.example.addon.modules.visual.Illumood;
 import com.example.addon.modules.visual.Illushine;
 import com.example.addon.modules.visual.ThirdSight;
 import com.example.addon.utils.PingTracker;
+import com.example.addon.utils.StorageHighlights;
+import com.example.addon.utils.exploration.DungeonTunnelersLink;
 
 import meteordevelopment.meteorclient.MeteorClient;
 import meteordevelopment.meteorclient.addons.MeteorAddon;
@@ -87,6 +88,7 @@ public class Tim extends MeteorAddon {
         LOG.info("Initializing Tim - Trail Investigator Module");
 
         MeteorClient.EVENT_BUS.subscribe(PingTracker.INSTANCE);
+        MeteorClient.EVENT_BUS.subscribe(StorageHighlights.INSTANCE);
 
         // Modules (A-Z)
         Modules modules = Modules.get();
@@ -94,7 +96,6 @@ public class Tim extends MeteorAddon {
         modules.add(new Baromine());
         modules.add(new ChambersAssistant());
         modules.add(new CityAssistant());
-        modules.add(new Datamine());
         modules.add(new Detonova());
         modules.add(new DogTag());
         modules.add(new DungeonAssistant());
@@ -132,6 +133,8 @@ public class Tim extends MeteorAddon {
         modules.add(new Tunnelers());
         modules.add(new Tweaker());
         modules.add(new Waypearl());
+
+        MeteorClient.EVENT_BUS.subscribe(new DungeonTunnelersLink());
 
         // HUD elements (A-Z)
         Hud.get().register(BaromineHud.INFO);

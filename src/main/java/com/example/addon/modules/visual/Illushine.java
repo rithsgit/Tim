@@ -375,7 +375,7 @@ public class Illushine extends Module {
     @Override
     public void onDeactivate() {
         for (Integer id : activelyOutlined.keySet()) {
-            GlowingRegistry.remove(id);
+            GlowingRegistry.remove(Illushine.class, id);
         }
         activelyOutlined.clear();
         clearDeepslate();
@@ -416,15 +416,15 @@ public class Illushine extends Module {
 
         if (spectral) {
             for (Integer id : activelyOutlined.keySet()) {
-                if (!newOutlined.containsKey(id)) GlowingRegistry.remove(id);
+                if (!newOutlined.containsKey(id)) GlowingRegistry.remove(Illushine.class, id);
             }
             for (Map.Entry<Integer, MobCategory> entry : newOutlined.entrySet()) {
                 SettingColor c = colorForCategory(entry.getValue());
-                GlowingRegistry.add(entry.getKey(), (255 << 24) | (c.r << 16) | (c.g << 8) | c.b);
+                GlowingRegistry.add(Illushine.class, entry.getKey(), (255 << 24) | (c.r << 16) | (c.g << 8) | c.b);
             }
         } else {
             for (Integer id : activelyOutlined.keySet()) {
-                GlowingRegistry.remove(id);
+                GlowingRegistry.remove(Illushine.class, id);
             }
         }
 

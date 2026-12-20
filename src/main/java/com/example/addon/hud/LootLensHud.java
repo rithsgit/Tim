@@ -30,9 +30,15 @@ public class LootLensHud extends HudElement {
     private final SettingGroup sgGeneral     = settings.getDefaultGroup();
     private final Setting<Double> textScale = HudAppearance.addTextScale(sgGeneral);
     private final Setting<Double> paddingScale = HudAppearance.addPaddingScale(sgGeneral);
+    private final SettingGroup sgVisibility  = settings.createGroup("Visibility");
     private final SettingGroup sgChestWarn   = settings.createGroup("Chest Warnings");
     private final SettingGroup sgShulkerWarn = settings.createGroup("Shulker Warnings");
     private final SettingGroup sgEnderWarn   = settings.createGroup("Ender Chest Warnings");
+
+    private final Setting<Boolean> hideEmpty = sgVisibility.add(new BoolSetting.Builder()
+        .name("hide-empty").description("Hide storage types with a count of 0.").defaultValue(false).build());
+    private final Setting<Boolean> hideInactive = sgVisibility.add(new BoolSetting.Builder()
+        .name("hide-when-inactive").description("Hide this HUD while Loot Lens is inactive.").defaultValue(false).build());
 
     public enum Layout { Inline, Stacked, StackedIcons }
 
@@ -228,26 +234,38 @@ public class LootLensHud extends HudElement {
 
     public LootLensHud() { super(INFO); }
 
+    private record Counts(int chests, int shulkers, int enderChests) {}
+
     @Override
     public void render(HudRenderer renderer) {
         LootLens module = Modules.get().get(LootLens.class);
         if (module == null) { setSize(0, 0); return; }
+        if (!HudVisibility.showModule(module.isActive(), hideInactive.get(), isInEditor())) { setSize(0, 0); return; }
+        if (isInEditor() && !showDoubleChests.get() && !showShulkers.get() && !showEnderChests.get()) {
+            HudAppearance.Size size = HudAppearance.renderPlaceholder(renderer, x, y, scale.get(), textScale.get(),
+                paddingScale.get(), textShadow.get(), showBackground.get(), backgroundColor.get(), labelColor.get(), "Loot Lens: no stats enabled");
+            setSize(size.width(), size.height());
+            return;
+        }
+        Counts counts = new Counts(showDoubleChests.get() ? module.getDoubleChestCount() : 0,
+            showShulkers.get() ? module.getShulkerBoxCount() : 0,
+            showEnderChests.get() ? module.getEnderChestCount() : 0);
 
         switch (layout.get()) {
-            case Inline       -> renderInline(renderer, module);
-            case Stacked      -> renderStacked(renderer, module, false);
-            case StackedIcons -> renderStacked(renderer, module, true);
+            case Inline       -> renderInline(renderer, counts);
+            case Stacked      -> renderStacked(renderer, counts, false);
+            case StackedIcons -> renderStacked(renderer, counts, true);
         }
     }
 
-    private void renderInline(HudRenderer renderer, LootLens module) {
+    private void renderInline(HudRenderer renderer, Counts counts) {
         double s = scale.get();
         boolean shadow = textShadow.get();
 
         java.util.List<String[]> segments = new java.util.ArrayList<>();
-        if (showDoubleChests.get()) segments.add(new String[]{"Chests: ",       String.valueOf(module.getDoubleChestCount()), "chest"});
-        if (showShulkers.get())     segments.add(new String[]{"Shulkers: ",     String.valueOf(module.getShulkerBoxCount()),  "shulker"});
-        if (showEnderChests.get())  segments.add(new String[]{"Ender Chests: ", String.valueOf(module.getEnderChestCount()),  "ender"});
+        if (HudVisibility.showCount(showDoubleChests.get(), hideEmpty.get(), isInEditor(), counts.chests())) segments.add(new String[]{"Chests: ", String.valueOf(counts.chests()), "chest"});
+        if (HudVisibility.showCount(showShulkers.get(), hideEmpty.get(), isInEditor(), counts.shulkers())) segments.add(new String[]{"Shulkers: ", String.valueOf(counts.shulkers()), "shulker"});
+        if (HudVisibility.showCount(showEnderChests.get(), hideEmpty.get(), isInEditor(), counts.enderChests())) segments.add(new String[]{"Ender Chests: ", String.valueOf(counts.enderChests()), "ender"});
         if (segments.isEmpty()) { setSize(0, 0); return; }
 
         double padH       = (4 * s) * paddingScale.get();
@@ -290,7 +308,7 @@ public class LootLensHud extends HudElement {
         setSize(totalW, totalH);
     }
 
-    private void renderStacked(HudRenderer renderer, LootLens module, boolean withIcons) {
+    private void renderStacked(HudRenderer renderer, Counts counts, boolean withIcons) {
         double s          = scale.get();
         double padH       = (4 * s) * paddingScale.get();
         double padV       = (2 * s) * paddingScale.get();
@@ -319,8 +337,8 @@ public class LootLensHud extends HudElement {
         String       chestLabel = null, chestValue = null;
         SettingColor chestColor = valueColor.get();
         ItemStack    chestIcon  = ItemStack.EMPTY;
-        if (showDoubleChests.get()) {
-            int count  = module.getDoubleChestCount();
+        if (HudVisibility.showCount(showDoubleChests.get(), hideEmpty.get(), isInEditor(), counts.chests())) {
+            int count  = counts.chests();
             chestLabel = showText ? "Chests: " : "";
             chestValue = String.valueOf(count);
             chestIcon  = showIcon ? new ItemStack(Items.CHEST) : ItemStack.EMPTY;
@@ -330,8 +348,8 @@ public class LootLensHud extends HudElement {
         String       shulkerLabel = null, shulkerValue = null;
         SettingColor shulkerColor = valueColor.get();
         ItemStack    shulkerIcon  = ItemStack.EMPTY;
-        if (showShulkers.get()) {
-            int count    = module.getShulkerBoxCount();
+        if (HudVisibility.showCount(showShulkers.get(), hideEmpty.get(), isInEditor(), counts.shulkers())) {
+            int count    = counts.shulkers();
             shulkerLabel = showText ? "Shulkers: " : "";
             shulkerValue = String.valueOf(count);
             shulkerIcon  = showIcon ? new ItemStack(Items.SHULKER_BOX) : ItemStack.EMPTY;
@@ -341,8 +359,8 @@ public class LootLensHud extends HudElement {
         String       enderLabel = null, enderValue = null;
         SettingColor enderColor = valueColor.get();
         ItemStack    enderIcon  = ItemStack.EMPTY;
-        if (showEnderChests.get()) {
-            int count  = module.getEnderChestCount();
+        if (HudVisibility.showCount(showEnderChests.get(), hideEmpty.get(), isInEditor(), counts.enderChests())) {
+            int count  = counts.enderChests();
             enderLabel = showText ? "Ender Chests: " : "";
             enderValue = String.valueOf(count);
             enderIcon  = showIcon ? new ItemStack(Items.ENDER_CHEST) : ItemStack.EMPTY;

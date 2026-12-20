@@ -24,6 +24,11 @@ public class EightToOneHUD extends HudElement {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final Setting<Double> textScale = HudAppearance.addTextScale(sgGeneral);
     private final Setting<Double> paddingScale = HudAppearance.addPaddingScale(sgGeneral);
+    private final SettingGroup sgVisibility = settings.createGroup("Visibility");
+    private final Setting<Boolean> hideEmpty = sgVisibility.add(new BoolSetting.Builder()
+        .name("hide-empty").description("Hide stats that have a count of 0.").defaultValue(false).build());
+    private final Setting<Boolean> hideInactive = sgVisibility.add(new BoolSetting.Builder()
+        .name("hide-when-inactive").description("Hide this HUD while Eight To One is inactive.").defaultValue(false).build());
 
     public enum Layout { Inline, Stacked, StackedIcons }
 
@@ -163,7 +168,15 @@ public class EightToOneHUD extends HudElement {
     public void render(HudRenderer renderer) {
         EightToOne tracker = Modules.get().get(EightToOne.class);
         if (tracker == null) { setSize(0, 0); return; }
-        if (!showPortalsInArea.get() && !showAnchorsInArea.get() && !showPortalsCreated.get()) { setSize(0, 0); return; }
+        if (!HudVisibility.showModule(tracker.isActive(), hideInactive.get(), isInEditor())) { setSize(0, 0); return; }
+        if (!showPortalsInArea.get() && !showAnchorsInArea.get() && !showPortalsCreated.get()) {
+            if (isInEditor()) {
+                HudAppearance.Size size = HudAppearance.renderPlaceholder(renderer, x, y, scale.get(), textScale.get(),
+                    paddingScale.get(), textShadow.get(), showBackground.get(), backgroundColor.get(), labelColor.get(), "Eight To One: no stats enabled");
+                setSize(size.width(), size.height());
+            } else setSize(0, 0);
+            return;
+        }
 
         switch (layout.get()) {
             case Inline       -> renderInline(renderer, tracker);
@@ -188,15 +201,18 @@ public class EightToOneHUD extends HudElement {
         IconPosition iconPos = iconPosition.get();
         double effIconGap = showIcon ? iconGap : 0;
 
-        boolean showArea    = showPortalsInArea.get();
-        boolean showAnchors = showAnchorsInArea.get();
-        boolean showCreated = showPortalsCreated.get();
+        int portals = showPortalsInArea.get() ? tracker.getTotalPortals() : 0;
+        int anchors = showAnchorsInArea.get() ? tracker.getTotalAnchors() : 0;
+        int created = showPortalsCreated.get() ? tracker.getTotalCreated() : 0;
+        boolean showArea = HudVisibility.showCount(showPortalsInArea.get(), hideEmpty.get(), isInEditor(), portals);
+        boolean showAnchors = HudVisibility.showCount(showAnchorsInArea.get(), hideEmpty.get(), isInEditor(), anchors);
+        boolean showCreated = HudVisibility.showCount(showPortalsCreated.get(), hideEmpty.get(), isInEditor(), created);
 
         record Stat(String label, String value, ItemStack icon) {}
         java.util.List<Stat> segments = new java.util.ArrayList<>();
-        if (showAnchors) segments.add(new Stat("Anchors: ",         String.valueOf(tracker.getTotalAnchors()), new ItemStack(Items.RESPAWN_ANCHOR)));
-        if (showArea)    segments.add(new Stat("Portals in Area: ", String.valueOf(tracker.getTotalPortals()), new ItemStack(Items.OBSIDIAN)));
-        if (showCreated) segments.add(new Stat("Portals Created: ", String.valueOf(tracker.getTotalCreated()), new ItemStack(Items.FLINT_AND_STEEL)));
+        if (showAnchors) segments.add(new Stat("Anchors: ", String.valueOf(anchors), new ItemStack(Items.RESPAWN_ANCHOR)));
+        if (showArea) segments.add(new Stat("Portals in Area: ", String.valueOf(portals), new ItemStack(Items.OBSIDIAN)));
+        if (showCreated) segments.add(new Stat("Portals Created: ", String.valueOf(created), new ItemStack(Items.FLINT_AND_STEEL)));
         if (segments.isEmpty()) { setSize(0, 0); return; }
 
         double totalW = 0;
@@ -273,25 +289,28 @@ public class EightToOneHUD extends HudElement {
 
         String    anchorLabel = null, anchorValue = null;
         ItemStack anchorIcon  = ItemStack.EMPTY;
-        if (showAnchorsInArea.get()) {
+        int portals = showPortalsInArea.get() ? tracker.getTotalPortals() : 0;
+        int anchors = showAnchorsInArea.get() ? tracker.getTotalAnchors() : 0;
+        int created = showPortalsCreated.get() ? tracker.getTotalCreated() : 0;
+        if (HudVisibility.showCount(showAnchorsInArea.get(), hideEmpty.get(), isInEditor(), anchors)) {
             anchorLabel = showText ? "Anchors: " : "";
-            anchorValue = String.valueOf(tracker.getTotalAnchors());
+            anchorValue = String.valueOf(anchors);
             anchorIcon  = showIcon ? new ItemStack(Items.RESPAWN_ANCHOR) : ItemStack.EMPTY;
         }
 
         String    areaLabel = null, areaValue = null;
         ItemStack areaIcon  = ItemStack.EMPTY;
-        if (showPortalsInArea.get()) {
+        if (HudVisibility.showCount(showPortalsInArea.get(), hideEmpty.get(), isInEditor(), portals)) {
             areaLabel = showText ? "Portals in Area: " : "";
-            areaValue = String.valueOf(tracker.getTotalPortals());
+            areaValue = String.valueOf(portals);
             areaIcon  = showIcon ? new ItemStack(Items.OBSIDIAN) : ItemStack.EMPTY;
         }
 
         String    createdLabel = null, createdValue = null;
         ItemStack createdIcon  = ItemStack.EMPTY;
-        if (showPortalsCreated.get()) {
+        if (HudVisibility.showCount(showPortalsCreated.get(), hideEmpty.get(), isInEditor(), created)) {
             createdLabel = showText ? "Portals Created: " : "";
-            createdValue = String.valueOf(tracker.getTotalCreated());
+            createdValue = String.valueOf(created);
             createdIcon  = showIcon ? new ItemStack(Items.FLINT_AND_STEEL) : ItemStack.EMPTY;
         }
 

@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Set;
 
 import com.example.addon.Tim;
+import com.example.addon.utils.StorageHighlights;
 import com.example.addon.hud.HudTracking;
 import com.example.addon.hud.LootLensHud;
 import com.example.addon.render.RenderCompat;
@@ -647,7 +648,6 @@ public class LootLens extends Module {
         boolean isSpectral = renderMode.get() == RenderMode.SPECTRAL;
         boolean isPulse    = renderMode.get() == RenderMode.PULSE;
         Set<BlockPos>  toRemove             = new HashSet<>();
-        Set<BlockPos>  renderedDoubleChests = new HashSet<>();
         List<BeamData> beamsToRender        = new ArrayList<>();
 
         for (Map.Entry<BlockPos, StorageType> entry : containers.entrySet()) {
@@ -657,45 +657,43 @@ public class LootLens extends Module {
             boolean shouldRender = isImmediateHighlight(type) || shulkerContainers.contains(pos);
             if (!shouldRender) continue;
 
-            if (renderedDoubleChests.contains(pos)) continue;
-
             Box renderBox;
             SettingColor baseColor;
 
             BlockState currentState = mc.world.getBlockState(pos);
             if (!validateBlockType(currentState.getBlock(), type)) { toRemove.add(pos); continue; }
-            BlockPos adjacentPos = findAdjacentChest(pos, true);
-            if (adjacentPos != null) {
-                renderBox = createPaddedDoubleChestBox(pos, adjacentPos);
-                renderedDoubleChests.add(adjacentPos);
-            } else if (type == StorageType.SHULKER_BOX) {
+            if (type == StorageType.SHULKER_BOX) {
                 renderBox = createShulkerBox(pos, currentState);
             } else {
                 renderBox = createPaddedBox(pos);
             }
             baseColor = isImmediateHighlight(type) ? getColor(type) : shulkerFoundColor.get();
 
-            if (isSpectral) {
-                int fillAlpha = spectralFillAlpha.get();
-                int lineAlpha = (!spectralOutline.get()) ? 0 : baseColor.a;
-                event.renderer.box(renderBox, withAlpha(baseColor, fillAlpha), withAlpha(baseColor, lineAlpha),
-                    spectralOutline.get() ? ShapeMode.Both : ShapeMode.Sides, 0);
-            } else if (isPulse) {
-                renderPulseBox(event, renderBox, baseColor);
-            } else {
-                renderGlowLayers(event, renderBox, baseColor);
-                event.renderer.box(renderBox, withAlpha(baseColor, 0), baseColor, ShapeMode.Lines, 0);
-            }
+            int priority = isImmediateHighlight(type) ? StorageHighlights.GENERAL : StorageHighlights.VALUABLE;
+            StorageHighlights.INSTANCE.highlight(pos, renderBox, priority, "LootLens", box -> {
+                if (isSpectral) {
+                    int fillAlpha = spectralFillAlpha.get();
+                    int lineAlpha = (!spectralOutline.get()) ? 0 : baseColor.a;
+                    event.renderer.box(box, withAlpha(baseColor, fillAlpha), withAlpha(baseColor, lineAlpha),
+                        spectralOutline.get() ? ShapeMode.Both : ShapeMode.Sides, 0);
+                } else if (isPulse) {
+                    renderPulseBox(event, box, baseColor);
+                } else {
+                    renderGlowLayers(event, box, baseColor);
+                    event.renderer.box(box, withAlpha(baseColor, 0), baseColor, ShapeMode.Lines, 0);
+                }
+            });
 
             boolean shouldBeam = type != StorageType.ENDER_CHEST;
 
             if (shouldBeam) {
                 SettingColor beamColor = (isPulse && pulseBeams.get()) ? pulseColor(baseColor) : baseColor;
-                beamsToRender.add(new BeamData(renderBox, beamColor));
+                StorageHighlights.INSTANCE.beam(pos, renderBox, priority, "LootLens",
+                    box -> beamsToRender.add(new BeamData(box, beamColor)));
             }
         }
 
-        renderBeams(event, beamsToRender);
+        StorageHighlights.INSTANCE.after(() -> renderBeams(event, beamsToRender));
 
         if (!toRemove.isEmpty()) {
             for (BlockPos removePos : toRemove) {
@@ -855,15 +853,6 @@ public class LootLens extends Module {
             return new Box(pos.getX()+shape.minX-p, pos.getY()+shape.minY-p, pos.getZ()+shape.minZ-p,
                            pos.getX()+shape.maxX+p, pos.getY()+shape.maxY+p, pos.getZ()+shape.maxZ+p);
         } catch (Exception ignored) { return createPaddedBox(pos); }
-    }
-
-    private Box createPaddedDoubleChestBox(BlockPos pos1, BlockPos pos2) {
-        double p = 0.0625;
-        double minX = Math.min(pos1.getX(), pos2.getX()), minY = Math.min(pos1.getY(), pos2.getY()),
-               minZ = Math.min(pos1.getZ(), pos2.getZ());
-        double maxX = Math.max(pos1.getX(), pos2.getX())+1, maxY = Math.max(pos1.getY(), pos2.getY())+1,
-               maxZ = Math.max(pos1.getZ(), pos2.getZ())+1;
-        return new Box(minX+p, minY+p, minZ+p, maxX-p, maxY-p, maxZ-p);
     }
 
     private boolean validateBlockType(Block block, StorageType type) {

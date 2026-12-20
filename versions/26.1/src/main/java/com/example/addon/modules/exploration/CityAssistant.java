@@ -9,8 +9,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import com.example.addon.Tim;
+import com.example.addon.utils.StorageHighlights;
 import com.example.addon.hud.CityAssistantHud;
-import com.example.addon.utils.GlowingRegistry;
 
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -364,7 +364,6 @@ public class CityAssistant extends Module {
         drinkTimer = 0;
         previousDrinkSlot = -1;
         hasAlertedForCurrentScreen = false;
-        GlowingRegistry.clear();
     }
 
     @Override
@@ -375,7 +374,6 @@ public class CityAssistant extends Module {
                 mc.player.getInventory().setSelectedSlot(previousDrinkSlot);
             }
         }
-        GlowingRegistry.clear();
         targets.clear();
     }
 
@@ -418,14 +416,18 @@ public class CityAssistant extends Module {
             SettingColor color = getColor(type);
             if (color == null) continue;
 
-            if (isSpectral) {
-                event.renderer.box(renderBox, withAlpha(color, spectralBlockFillAlpha.get()), withAlpha(color, 0), ShapeMode.Sides, 0);
-            } else if (isPulse) {
-                renderPulseBox(event, renderBox, color);
-            } else {
-                renderGlowLayers(event, renderBox, color);
-                event.renderer.box(renderBox, withAlpha(color, 0), color, ShapeMode.Lines, 0);
-            }
+            java.util.function.Consumer<AABB> draw = box -> {
+                if (isSpectral) {
+                    event.renderer.box(box, withAlpha(color, spectralBlockFillAlpha.get()), withAlpha(color, 0), ShapeMode.Sides, 0);
+                } else if (isPulse) {
+                    renderPulseBox(event, box, color);
+                } else {
+                    renderGlowLayers(event, box, color);
+                    event.renderer.box(box, withAlpha(color, 0), color, ShapeMode.Lines, 0);
+                }
+            };
+            if (type == TargetType.CONTAINER) StorageHighlights.INSTANCE.highlight(pos, renderBox, StorageHighlights.GENERAL, "CityAssistant", draw);
+            else draw.accept(renderBox);
         }
 
         for (BlockPos pos : toRemove) {
@@ -493,7 +495,6 @@ public class CityAssistant extends Module {
             lastDimension = currDim;
             targets.clear();
             scannedChunks.clear();
-            GlowingRegistry.clear();
             return;
         }
 

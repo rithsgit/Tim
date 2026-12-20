@@ -20,6 +20,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.example.addon.Tim;
+import com.example.addon.utils.exploration.DungeonActivity.Point;
+import com.example.addon.utils.exploration.DungeonTunnelers;
 
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -65,11 +67,16 @@ public class Tunnelers extends Module {
 
     public enum TunnelType { TUNNEL_1x1, OTHER_TUNNEL, HOLE, LADDER_SHAFT }
     public enum ShaftMode { Holes, LadderShafts, Both }
+    public enum Mode { Default, Dungeon }
 
     private final SettingGroup sgGeneral  = settings.getDefaultGroup();
     private final SettingGroup sgSpectral = settings.createGroup("Spectral");
     private final SettingGroup sgTunnels  = settings.createGroup("Tunnels");
     private final SettingGroup sgShafts   = settings.createGroup("Shafts");
+
+    private final Setting<Mode> mode = sgGeneral.add(new EnumSetting.Builder<Mode>()
+        .name("mode").description("Default highlights normally. Dungeon supplies routes to Dungeon Assistant while both modules are enabled.")
+        .defaultValue(Mode.Default).onChanged(v -> clearState()).build());
 
     private final Setting<Integer> range = sgGeneral.add(new IntSetting.Builder()
         .name("range").defaultValue(8).min(1).sliderMax(32).build());
@@ -167,19 +174,24 @@ public class Tunnelers extends Module {
         .visible(() -> shaftMode.get() == ShaftMode.LadderShafts || shaftMode.get() == ShaftMode.Both).build());
 
     private final ConcurrentHashMap<BlockPos, TunnelType> locations = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<ChunkPos, Set<BlockPos>> chunkIndex = new ConcurrentHashMap<>();
-    private final ConcurrentLinkedQueue<ScanResult> pendingResults = new ConcurrentLinkedQueue<>();
+    private final ConcurrentHashMap<ChunkPos, Map<BlockPos, TunnelType>> chunkIndex = new ConcurrentHashMap<>();
+    // Workers retain only their original session's output, even after a world change.
+    private static final class ScanSession {
+        final ConcurrentLinkedQueue<ScanResult> pendingResults = new ConcurrentLinkedQueue<>();
+        final Set<ChunkPos> inFlight = ConcurrentHashMap.newKeySet();
+        final AtomicBoolean mergeScheduled = new AtomicBoolean();
+        volatile List<MergedBox> renderSnapshot = Collections.emptyList();
+    }
 
-    private volatile List<MergedBox> renderSnapshot = Collections.emptyList();
-    private final AtomicBoolean mergeScheduled = new AtomicBoolean(false);
+    private ScanSession session = new ScanSession();
     private volatile int snapPX, snapPY, snapPZ;
 
     private final Set<ChunkPos> scannedChunks = new HashSet<>();
     private final LinkedHashSet<ChunkPos> snapshotQueue = new LinkedHashSet<>();
-    private final Set<ChunkPos> inFlight = ConcurrentHashMap.newKeySet();
+    private final Queue<ChunkPos> refreshQueue = new LinkedList<>();
 
     private ExecutorService executor;
-    private String lastDimension = "";
+    private net.minecraft.client.world.ClientWorld trackedWorld;
     private int dimensionChangeCooldown = 0;
     private int pruneTimer = 0;
 
@@ -187,10 +199,15 @@ public class Tunnelers extends Module {
         super(Tim.CATEGORY, "tunnelers", "Highlights player-made tunnels and shafts.");
     }
 
+    public void setDungeonMode(boolean dungeon) {
+        Mode target = dungeon ? Mode.Dungeon : Mode.Default;
+        if (mode.get() != target) mode.set(target);
+    }
+
     @Override
     public void onActivate() {
         clearState();
-        if (mc.world != null) lastDimension = mc.world.getRegistryKey().getValue().toString();
+        trackedWorld = mc.world;
 
         executor = Executors.newFixedThreadPool(4, r -> {
             Thread t = new Thread(r, "Tunnelers-Worker");
@@ -207,17 +224,16 @@ public class Tunnelers extends Module {
             executor = null;
         }
         clearState();
+        trackedWorld = null;
     }
 
     private void clearState() {
         locations.clear();
         chunkIndex.clear();
-        pendingResults.clear();
+        session = new ScanSession();
         scannedChunks.clear();
         snapshotQueue.clear();
-        inFlight.clear();
-        renderSnapshot = Collections.emptyList();
-        mergeScheduled.set(false);
+        refreshQueue.clear();
         pruneTimer = 0;
         dimensionChangeCooldown = 0;
     }
@@ -226,26 +242,26 @@ public class Tunnelers extends Module {
     private void onTick(TickEvent.Post event) {
         if (mc.player == null || mc.world == null) return;
 
+        if (trackedWorld != mc.world) {
+            trackedWorld = mc.world;
+            clearState();
+            dimensionChangeCooldown = 40;
+            return;
+        }
         if (dimensionChangeCooldown > 0) {
             dimensionChangeCooldown--;
             return;
         }
 
-        String currDim = mc.world.getRegistryKey().getValue().toString();
-        if (!currDim.equals(lastDimension)) {
-            lastDimension = currDim;
-            dimensionChangeCooldown = 40;
-            clearState();
-            return;
-        }
-
-        if (flushPendingResults()) scheduleMerge();
+        if (flushPendingResults() && mode.get() == Mode.Default) scheduleMerge();
 
         if (++pruneTimer >= scanDelay.get()) {
             pruneTimer = 0;
-            if (pruneOutOfRange()) scheduleMerge();
+            if (pruneOutOfRange() && mode.get() == Mode.Default) scheduleMerge();
+            if (mode.get() == Mode.Dungeon && refreshQueue.isEmpty()) refreshQueue.addAll(scannedChunks);
         }
 
+        for (int i = 0; i < DRAIN_PER_TICK && !refreshQueue.isEmpty(); i++) scannedChunks.remove(refreshQueue.remove());
         int playerCX = mc.player.getBlockPos().getX() >> 4;
         int playerCZ = mc.player.getBlockPos().getZ() >> 4;
         enqueueNewChunks(playerCX, playerCZ);
@@ -286,15 +302,16 @@ public class Tunnelers extends Module {
         if (dx * dx + dz * dz > rSq) return false;
 
         ChunkPos cp = new ChunkPos(cx, cz);
-        if (scannedChunks.contains(cp) || inFlight.contains(cp) || snapshotQueue.contains(cp)) return false;
+        if (scannedChunks.contains(cp) || session.inFlight.contains(cp) || snapshotQueue.contains(cp)) return false;
         if (!mc.world.getChunkManager().isChunkLoaded(cx, cz)) return false;
 
         return snapshotQueue.add(cp);
     }
 
     private void drainSnapshotQueue() {
+        ScanSession current = session;
         for (int i = 0; i < DRAIN_PER_TICK; i++) {
-            if (inFlight.size() >= MAX_IN_FLIGHT || snapshotQueue.isEmpty()) break;
+            if (current.inFlight.size() >= MAX_IN_FLIGHT || snapshotQueue.isEmpty()) break;
 
             Iterator<ChunkPos> it = snapshotQueue.iterator();
             ChunkPos cp = it.next();
@@ -304,18 +321,30 @@ public class Tunnelers extends Module {
             WorldChunk chunk = mc.world.getChunk(cp.x, cp.z);
             if (chunk == null) continue;
 
-            inFlight.add(cp);
+            current.inFlight.add(cp);
 
             final ScanConfig config = createScanConfig();
             final int bottomCoord = config.minY >> 4;
+            final WorldChunk[] neighbours = new WorldChunk[9];
+            neighbours[4] = chunk;
+            if (mode.get() == Mode.Dungeon) {
+                for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+                    if ((dx != 0 || dz != 0) && mc.world.getChunkManager().isChunkLoaded(cp.x + dx, cp.z + dz))
+                        neighbours[(dx + 1) * 3 + dz + 1] = mc.world.getChunk(cp.x + dx, cp.z + dz);
+                }
+            }
 
             executor.submit(() -> {
                 try {
-                    BlockState[][] snapshot = snapshotChunk(chunk);
+                    ChunkSnapshot[] snapshot = new ChunkSnapshot[9];
+                    for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+                        int index = (dx + 1) * 3 + dz + 1;
+                        if (neighbours[index] != null) snapshot[index] = snapshotChunk(neighbours[index], dx, dz);
+                    }
                     Map<BlockPos, TunnelType> results = scanSnapshot(cp, snapshot, bottomCoord, config);
-                    pendingResults.add(new ScanResult(cp, results));
+                    current.pendingResults.add(new ScanResult(cp, results));
                 } finally {
-                    inFlight.remove(cp);
+                    current.inFlight.remove(cp);
                 }
             });
         }
@@ -325,13 +354,14 @@ public class Tunnelers extends Module {
         ScanResult batch;
         int n = 0;
 
-        while (n < MAX_BATCHES_PER_FLUSH && (batch = pendingResults.poll()) != null) {
+        while (n < MAX_BATCHES_PER_FLUSH && (batch = session.pendingResults.poll()) != null) {
+            if (mode.get() == Mode.Dungeon) evictChunk(batch.chunkPos);
             scannedChunks.add(batch.chunkPos);
-            Set<BlockPos> index = chunkIndex.computeIfAbsent(batch.chunkPos, k -> ConcurrentHashMap.newKeySet());
+            Map<BlockPos, TunnelType> index = chunkIndex.computeIfAbsent(batch.chunkPos, k -> new HashMap<>());
 
             for (Map.Entry<BlockPos, TunnelType> e : batch.results.entrySet()) {
                 locations.put(e.getKey(), e.getValue());
-                index.add(e.getKey());
+                index.put(e.getKey(), e.getValue());
             }
             n++;
         }
@@ -345,6 +375,18 @@ public class Tunnelers extends Module {
         int centerCZ = mc.player.getBlockPos().getZ() >> 4;
         int rSq = range.get() * range.get();
         boolean evicted = false;
+
+        if (mode.get() == Mode.Dungeon) {
+            for (ChunkPos cp : chunkIndex.keySet()) {
+                int dx = cp.x - centerCX, dz = cp.z - centerCZ;
+                if (dx * dx + dz * dz > rSq) {
+                    evictChunk(cp);
+                    scannedChunks.remove(cp);
+                    evicted = true;
+                }
+            }
+            return evicted;
+        }
 
         Iterator<ChunkPos> it = scannedChunks.iterator();
         while (it.hasNext()) {
@@ -360,12 +402,25 @@ public class Tunnelers extends Module {
     }
 
     private void evictChunk(ChunkPos cp) {
-        Set<BlockPos> idx = chunkIndex.remove(cp);
-        if (idx != null) idx.forEach(locations::remove);
+        Map<BlockPos, TunnelType> idx = chunkIndex.remove(cp);
+        if (idx == null) return;
+        for (BlockPos pos : idx.keySet()) {
+            TunnelType replacement = null;
+            if (mode.get() == Mode.Dungeon && ((pos.getX() & 15) < 5 || (pos.getZ() & 15) < 5)) {
+                int cx = pos.getX() >> 4, cz = pos.getZ() >> 4;
+                for (int dx = -1; dx <= 1 && replacement == null; dx++) for (int dz = -1; dz <= 1 && replacement == null; dz++) {
+                    Map<BlockPos, TunnelType> other = chunkIndex.get(new ChunkPos(cx + dx, cz + dz));
+                    if (other != null) replacement = other.get(pos);
+                }
+            }
+            if (replacement == null) locations.remove(pos);
+            else locations.put(pos, replacement);
+        }
     }
 
     private void scheduleMerge() {
-        if (!mergeScheduled.compareAndSet(false, true)) return;
+        ScanSession current = session;
+        if (!current.mergeScheduled.compareAndSet(false, true)) return;
 
         snapPX = mc.player.getBlockPos().getX();
         snapPY = mc.player.getBlockPos().getY();
@@ -380,9 +435,9 @@ public class Tunnelers extends Module {
 
         executor.submit(() -> {
             try {
-                renderSnapshot = buildMergedBoxes(locSnapshot, px, py, pz, maxDistSq, min1, minOther);
+                current.renderSnapshot = buildMergedBoxes(locSnapshot, px, py, pz, maxDistSq, min1, minOther);
             } finally {
-                mergeScheduled.set(false);
+                current.mergeScheduled.set(false);
             }
         });
     }
@@ -486,31 +541,36 @@ public class Tunnelers extends Module {
         );
     }
 
-    private BlockState[][] snapshotChunk(WorldChunk chunk) {
+    private record ChunkSnapshot(BlockState[][] sections, int startX, int startZ, int widthX, int widthZ) {}
+
+    private ChunkSnapshot snapshotChunk(WorldChunk chunk, int dx, int dz) {
         ChunkSection[] sections = chunk.getSectionArray();
         BlockState[][] out = new BlockState[sections.length][];
+        int startX = dx < 0 ? 15 : 0, startZ = dz < 0 ? 15 : 0;
+        int widthX = dx < 0 ? 1 : dx > 0 ? 5 : 16;
+        int widthZ = dz < 0 ? 1 : dz > 0 ? 5 : 16;
 
         for (int si = 0; si < sections.length; si++) {
             ChunkSection sec = sections[si];
             if (sec == null || sec.isEmpty()) continue;
 
-            BlockState[] data = new BlockState[16 * 16 * 16];
-            for (int lx = 0; lx < 16; lx++)
+            BlockState[] data = new BlockState[widthX * widthZ * 16];
+            for (int lx = startX; lx < startX + widthX; lx++)
                 for (int ly = 0; ly < 16; ly++)
-                    for (int lz = 0; lz < 16; lz++)
-                        data[lx + lz * 16 + ly * 256] = sec.getBlockState(lx, ly, lz);
+                    for (int lz = startZ; lz < startZ + widthZ; lz++)
+                        data[lx - startX + (lz - startZ) * widthX + ly * widthX * widthZ] = sec.getBlockState(lx, ly, lz);
             out[si] = data;
         }
-        return out;
+        return new ChunkSnapshot(out, startX, startZ, widthX, widthZ);
     }
 
-    private Map<BlockPos, TunnelType> scanSnapshot(ChunkPos cp, BlockState[][] snapshot, int bottomCoord, ScanConfig config) {
+    private Map<BlockPos, TunnelType> scanSnapshot(ChunkPos cp, ChunkSnapshot[] snapshot, int bottomCoord, ScanConfig config) {
         Map<BlockPos, TunnelType> results = new HashMap<>();
         int baseX = cp.x << 4, baseZ = cp.z << 4;
         ScanContext ctx = new ScanContext(snapshot, bottomCoord, config.minY, config.maxY, baseX, baseZ);
 
-        for (int si = 0; si < snapshot.length; si++) {
-            if (snapshot[si] == null) continue;
+        for (int si = 0; si < snapshot[4].sections.length; si++) {
+            if (snapshot[4].sections[si] == null) continue;
             int sMinY = (bottomCoord + si) << 4, sMaxY = sMinY + 16;
             if (sMaxY <= config.minY || sMinY >= config.maxY) continue;
 
@@ -574,7 +634,7 @@ public class Tunnelers extends Module {
         }
     }
 
-    private boolean isHole(int x, int y, int z, ScanContext ctx, int depth) {
+    private static boolean isHole(int x, int y, int z, ScanContext ctx, int depth) {
         if (!ctx.isTunnelInterior(x, y, z)) return false;
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
@@ -732,9 +792,10 @@ public class Tunnelers extends Module {
 
     @EventHandler
     private void onRender(Render3DEvent event) {
-        if (mc.player == null) return;
+        if (mc.player == null || mode.get() == Mode.Dungeon) return;
 
-        List<MergedBox> snapshot = renderSnapshot;
+        if (trackedWorld != mc.world) return;
+        List<MergedBox> snapshot = session.renderSnapshot;
         if (snapshot.isEmpty()) return;
 
         boolean doFade = fadeWithDistance.get();
@@ -864,11 +925,29 @@ public class Tunnelers extends Module {
         return new SettingColor(color.r, color.g, color.b, Math.min(255, Math.max(0, alpha)));
     }
 
+    public DungeonTunnelers.Detections dungeonDetections() {
+        if (!isActive() || mode.get() != Mode.Dungeon || trackedWorld != mc.world) return null;
+        Map<Point, DungeonTunnelers.Type> result = new HashMap<>();
+        for (var entry : locations.entrySet()) {
+            DungeonTunnelers.Type type = switch (entry.getValue()) {
+                case HOLE -> shaftMode.get() == ShaftMode.LadderShafts ? null : DungeonTunnelers.Type.HOLE;
+                case TUNNEL_1x1 -> find1x1.get() ? DungeonTunnelers.Type.CRAWL : null;
+                case OTHER_TUNNEL -> findOtherTunnels.get() ? DungeonTunnelers.Type.TUNNEL : null;
+                case LADDER_SHAFT -> shaftMode.get() == ShaftMode.Holes ? null : DungeonTunnelers.Type.LADDER;
+            };
+            if (type != null) {
+                BlockPos p = entry.getKey();
+                result.put(new Point(p.getX(), p.getY(), p.getZ()), type);
+            }
+        }
+        return new DungeonTunnelers.Detections(result, minHoleHeight.get(), min1x1Length.get(), minOtherLength.get(), minLadderHeight.get());
+    }
+
     private static final class ScanContext {
-        private final BlockState[][] snapshot;
+        private final ChunkSnapshot[] snapshot;
         private final int bottomCoord, minY, maxY, baseX, baseZ;
 
-        ScanContext(BlockState[][] s, int bc, int minY, int maxY, int bx, int bz) {
+        ScanContext(ChunkSnapshot[] s, int bc, int minY, int maxY, int bx, int bz) {
             this.snapshot = s;
             this.bottomCoord = bc;
             this.minY = minY;
@@ -880,13 +959,19 @@ public class Tunnelers extends Module {
         BlockState get(int x, int y, int z) {
             if (y < minY || y >= maxY) return null;
             int lx = x - baseX, lz = z - baseZ;
-            if (lx < 0 || lx >= 16 || lz < 0 || lz >= 16) return null;
+            int dx = Math.floorDiv(lx, 16), dz = Math.floorDiv(lz, 16);
+            if (dx < -1 || dx > 1 || dz < -1 || dz > 1) return null;
+            ChunkSnapshot chunk = snapshot[(dx + 1) * 3 + dz + 1];
+            if (chunk == null) return null;
+            lx = Math.floorMod(lx, 16) - chunk.startX;
+            lz = Math.floorMod(lz, 16) - chunk.startZ;
+            if (lx < 0 || lx >= chunk.widthX || lz < 0 || lz >= chunk.widthZ) return null;
 
             int si = (y >> 4) - bottomCoord;
-            if (si < 0 || si >= snapshot.length) return null;
+            if (si < 0 || si >= chunk.sections.length) return null;
 
-            BlockState[] sec = snapshot[si];
-            return sec == null ? null : sec[lx + lz * 16 + (y & 15) * 256];
+            BlockState[] sec = chunk.sections[si];
+            return sec == null ? null : sec[lx + lz * chunk.widthX + (y & 15) * chunk.widthX * chunk.widthZ];
         }
 
         boolean isSolid(int x, int y, int z) {

@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Set;
 
 import com.example.addon.Tim;
+import com.example.addon.utils.RegistrySettingState;
 
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
@@ -601,7 +602,7 @@ public class Ringmaster extends Module {
 
     private boolean isValidBlock(ItemStack stack) {
         if (!(stack.getItem() instanceof BlockItem)) return false;
-        if (blockPalette.get().isEmpty()) return true;
+        if (RegistrySettingState.isTrulyEmpty(blockPalette)) return true;
         return blockPalette.get().contains(((BlockItem) stack.getItem()).getBlock());
     }
 

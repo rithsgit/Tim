@@ -667,7 +667,7 @@ public class Waypearl extends MouseAwareModule {
         lastDisconnectMsgMs = 0L;
         disconnectArmed = true;
 
-        for (int id : trackedGlowIds) GlowingRegistry.remove(id);
+        for (int id : trackedGlowIds) GlowingRegistry.remove(Waypearl.class, id);
         trackedGlowIds.clear();
         BEAM_POS_CACHE.clear();
     }
@@ -688,7 +688,7 @@ public class Waypearl extends MouseAwareModule {
         lastDisconnectMsgMs = 0L;
         disconnectArmed = true;
 
-        for (int id : trackedGlowIds) GlowingRegistry.remove(id);
+        for (int id : trackedGlowIds) GlowingRegistry.remove(Waypearl.class, id);
         trackedGlowIds.clear();
         BEAM_POS_CACHE.clear();
     }
@@ -2333,10 +2333,10 @@ public class Waypearl extends MouseAwareModule {
             boolean isOwn = pearl.getOwner() != null && pearl.getOwner().equals(mc.player);
 
             if (isOwn && highlightOwnPearl.get()) {
-                GlowingRegistry.add(pearl.getId(), buildGlowArgb(ownPearlColor.get(), 3));
+                GlowingRegistry.add(Waypearl.class, pearl.getId(), buildGlowArgb(ownPearlColor.get(), 3));
                 trackedGlowIds.add(pearl.getId());
             } else if (!isOwn) {
-                GlowingRegistry.add(pearl.getId(), buildGlowArgb(coreColor.get(), 3));
+                GlowingRegistry.add(Waypearl.class, pearl.getId(), buildGlowArgb(coreColor.get(), 3));
                 trackedGlowIds.add(pearl.getId());
             }
         }
@@ -2344,7 +2344,7 @@ public class Waypearl extends MouseAwareModule {
         for (Iterator<Integer> it = trackedGlowIds.iterator(); it.hasNext(); ) {
             int id = it.next();
             if (!activePearlIds.contains(id) || mc.level.getEntity(id) == null) {
-                GlowingRegistry.remove(id);
+                GlowingRegistry.remove(Waypearl.class, id);
                 it.remove();
             }
         }
@@ -2364,18 +2364,18 @@ public class Waypearl extends MouseAwareModule {
 
             if (isOwn && highlightOwnPearl.get()) {
                 if (poOwnOutlineEnabled.get()) {
-                    GlowingRegistry.add(pearlId, buildGlowArgb(poOwnOutlineColor.get(), poOwnGlowStrength.get()));
+                    GlowingRegistry.add(Waypearl.class, pearlId, buildGlowArgb(poOwnOutlineColor.get(), poOwnGlowStrength.get()));
                     trackedGlowIds.add(pearlId);
                 } else {
-                    GlowingRegistry.remove(pearlId);
+                    GlowingRegistry.remove(Waypearl.class, pearlId);
                     trackedGlowIds.remove(pearlId);
                 }
             } else {
                 if (poOutlineEnabled.get()) {
-                    GlowingRegistry.add(pearlId, buildGlowArgb(poOutlineColor.get(), poGlowStrength.get()));
+                    GlowingRegistry.add(Waypearl.class, pearlId, buildGlowArgb(poOutlineColor.get(), poGlowStrength.get()));
                     trackedGlowIds.add(pearlId);
                 } else {
-                    GlowingRegistry.remove(pearlId);
+                    GlowingRegistry.remove(Waypearl.class, pearlId);
                     trackedGlowIds.remove(pearlId);
                 }
             }
@@ -2400,7 +2400,7 @@ public class Waypearl extends MouseAwareModule {
         for (Iterator<Integer> it = trackedGlowIds.iterator(); it.hasNext(); ) {
             int id = it.next();
             if (!activePearlIds.contains(id) || mc.level.getEntity(id) == null) {
-                GlowingRegistry.remove(id);
+                GlowingRegistry.remove(Waypearl.class, id);
                 it.remove();
             }
         }
