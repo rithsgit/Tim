@@ -125,7 +125,8 @@ public final class AreaScout {
     public void update(Coverage coverage, double blockX, double blockZ, float yaw, int tick, int radius) {
         // Amortize the initial index. Only request disk loads for nearby candidates.
         for (int i = 0; i < 32 && cursor < regions.size(); i++) {
-            Region r = regions.get(cursor++);
+            int position = cursor++;
+            Region r = byPosition[position / byPosition[0].length][position % byPosition[0].length];
             if (r.mapped == null) refresh(r, coverage, false);
         }
         if (cursor == regions.size() && !indexed()) cursor = 0;

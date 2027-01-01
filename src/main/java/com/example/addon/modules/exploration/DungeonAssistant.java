@@ -81,6 +81,7 @@ import net.minecraft.util.math.ChunkPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Direction.Axis;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.World;
 import net.minecraft.world.chunk.ChunkSection;
 import net.minecraft.world.chunk.WorldChunk;
 
@@ -1073,6 +1074,11 @@ public class DungeonAssistant extends Module {
 
     public String activitySummary(boolean hideEmpty) { return activity.summary(mc.world, hideEmpty); }
 
+    boolean highlightsDungeonRoutes() {
+        return isActive() && activity.enabled() && activity.highlight()
+            && mc.world != null && mc.world.getRegistryKey().equals(World.OVERWORLD);
+    }
+
     private boolean inHorizontalRange(int x, int z, double rangeSq) {
         double dx = x + 0.5 - mc.player.getX(), dz = z + 0.5 - mc.player.getZ();
         return dx * dx + dz * dz <= rangeSq;
@@ -1104,6 +1110,7 @@ public class DungeonAssistant extends Module {
     }
 
     private void renderActivity(Render3DEvent event) {
+        activity.renderSplitShafts(mc.world, event);
         for (var clue : activity.previews(mc.world)) renderEvidence(event, clue, false);
         for (Room room : activity.rooms(mc.world)) {
             int count = activity.segmented() ? room.evidence().size() : 1;

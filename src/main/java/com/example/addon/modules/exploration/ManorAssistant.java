@@ -8,7 +8,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
-import com.example.addon.Tim;
+import com.example.addon.modules.exploration.LandmarkAssistant.Kind;
+import static meteordevelopment.meteorclient.MeteorClient.mc;
 import com.example.addon.utils.StorageHighlights;
 import com.example.addon.utils.GlowingRegistry;
 
@@ -23,10 +24,8 @@ import meteordevelopment.meteorclient.settings.DoubleSetting;
 import meteordevelopment.meteorclient.settings.ItemListSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
-import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
-import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.Block;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.entity.BlockEntity;
@@ -37,12 +36,10 @@ import net.minecraft.client.gui.screen.ingame.ShulkerBoxScreen;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.mob.EvokerEntity;
 import net.minecraft.entity.mob.VindicatorEntity;
-import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
-import net.minecraft.network.DisconnectionInfo;
 import net.minecraft.screen.slot.Slot;
 import net.minecraft.sound.SoundEvent;
 import net.minecraft.sound.SoundEvents;
@@ -54,9 +51,8 @@ import net.minecraft.util.math.Box;
 import net.minecraft.util.math.ChunkPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
-import net.minecraft.world.chunk.WorldChunk;
 
-public class ManorAssistant extends Module {
+public final class ManorAssistant extends LandmarkTracker {
 
     // ═══════════════════════════════════════════════════════════════
     // Enums
@@ -65,12 +61,6 @@ public class ManorAssistant extends Module {
     public enum TargetType {
         CONTAINER,
         SECRET_CONTAINER
-    }
-
-    public enum RenderMode {
-        GLOW,
-        SPECTRAL,
-        PULSE
     }
 
     public enum AlertSound {
@@ -89,13 +79,11 @@ public class ManorAssistant extends Module {
     // State
     // ═══════════════════════════════════════════════════════════════════════════
 
-    private static final int DIMENSION_CHANGE_COOLDOWN_TICKS = 40;
     private static final int INTERACT_TIMEOUT_TICKS = 20;
 
     private final Map<BlockPos, TargetType> targets = new ConcurrentHashMap<>();
-    private final Set<ChunkPos> scannedChunks = new HashSet<>();
     private final Set<BlockPos> checkedContainers = new HashSet<>();
-    
+
     private final Set<Integer> notifiedEvokers = new HashSet<>();
     private final Set<Integer> notifiedVindicators = new HashSet<>();
     private final Set<Integer> notifiedTotems = new HashSet<>();
@@ -106,9 +94,6 @@ public class ManorAssistant extends Module {
     private int interactTimeoutTimer = 0;
     private boolean hasAlertedForCurrentScreen = false;
 
-    private String lastDimension = "";
-    private int dimensionChangeCooldown = 0;
-
     // Entity tracking lists
     private final List<EvokerEntity> evokerTargets = new ArrayList<>();
     private final List<VindicatorEntity> vindicatorTargets = new ArrayList<>();
@@ -118,97 +103,96 @@ public class ManorAssistant extends Module {
     // Setting Groups
     // ═══════════════════════════════════════════════════════════════════════════
 
-    private final SettingGroup sgGeneral = settings.getDefaultGroup();
-    private final SettingGroup sgBlocks = settings.createGroup("Targets - Manor");
-    private final SettingGroup sgEntities = settings.createGroup("Targets - Mobs & Loot");
-    private final SettingGroup sgAutomation = settings.createGroup("Automation");
-    private final SettingGroup sgSafety = settings.createGroup("Safety");
+    private final SettingGroup sgGeneral = group("General");
+    private final SettingGroup sgBlocks = group("Targets - Manor");
+    private final SettingGroup sgEntities = group("Targets - Mobs & Loot");
+    private final SettingGroup sgAutomation = group("Automation");
 
     // ═══════════════════════════════════════════════════════════════════════════
     // Settings — General
     // ═══════════════════════════════════════════════════════════════════════════
 
     private final Setting<Integer> range = sgGeneral.add(new IntSetting.Builder()
-        .name("range")
+        .name(kind.id + "-range")
         .description("Detection range in chunks.")
         .defaultValue(16).min(1).max(128).sliderMin(1).sliderMax(64)
-        .build()
+        .visible(this::local).build()
     );
 
     private final Setting<Integer> manorYLevel = sgGeneral.add(new IntSetting.Builder()
-        .name("manor-y-level")
+        .name(kind.id + "-manor-y-level")
         .description("Minimum Y level to scan. Mansions generate above Y = 60.")
         .defaultValue(60).min(-64).max(320).sliderMin(-64).sliderMax(320)
         .onChanged(v -> {
-            scannedChunks.clear();
+            visited.clear();
             targets.entrySet().removeIf(entry -> entry.getKey().getY() < v);
         })
-        .build()
+        .visible(this::editing).build()
     );
 
     private final Setting<RenderMode> renderMode = sgGeneral.add(new EnumSetting.Builder<RenderMode>()
-        .name("render-mode")
+        .name(kind.id + "-render-mode")
         .description("GLOW = layered bloom boxes. SPECTRAL = outline shader. PULSE = fading highlight.")
         .defaultValue(RenderMode.GLOW)
-        .build()
+        .visible(this::local).build()
     );
 
     private final Setting<Integer> beamWidth = sgGeneral.add(new IntSetting.Builder()
-        .name("beam-width")
+        .name(kind.id + "-beam-width")
         .description("Width of the beams for dropped Totems.")
         .defaultValue(15).min(5).max(50)
-        .build()
+        .visible(this::editing).build()
     );
 
     private final Setting<Integer> glowLayers = sgGeneral.add(new IntSetting.Builder()
-        .name("glow-layers").description("Number of bloom layers rendered around each target.")
+        .name(kind.id + "-glow-layers").description("Number of bloom layers rendered around each target.")
         .defaultValue(4).min(1).sliderMax(8)
-        .visible(() -> renderMode.get() == RenderMode.GLOW || renderMode.get() == RenderMode.PULSE)
+        .visible(() -> editing() && (effective(renderMode, owner.render) == RenderMode.GLOW || effective(renderMode, owner.render) == RenderMode.PULSE))
         .build()
     );
 
     private final Setting<Double> glowSpread = sgGeneral.add(new DoubleSetting.Builder()
-        .name("glow-spread").description("How far each bloom layer expands outward (in blocks).")
+        .name(kind.id + "-glow-spread").description("How far each bloom layer expands outward (in blocks).")
         .defaultValue(0.04).min(0.01).sliderMax(0.15)
-        .visible(() -> renderMode.get() == RenderMode.GLOW || renderMode.get() == RenderMode.PULSE)
+        .visible(() -> editing() && (effective(renderMode, owner.render) == RenderMode.GLOW || effective(renderMode, owner.render) == RenderMode.PULSE))
         .build()
     );
 
     private final Setting<Integer> glowBaseAlpha = sgGeneral.add(new IntSetting.Builder()
-        .name("glow-base-alpha").description("Alpha of the innermost glow layer (0-255).")
+        .name(kind.id + "-glow-base-alpha").description("Alpha of the innermost glow layer (0-255).")
         .defaultValue(60).min(10).sliderMax(150)
-        .visible(() -> renderMode.get() == RenderMode.GLOW)
+        .visible(() -> editing() && (effective(renderMode, owner.render) == RenderMode.GLOW))
         .build()
     );
 
     private final Setting<Integer> spectralBlockFillAlpha = sgGeneral.add(new IntSetting.Builder()
-        .name("spectral-block-fill-alpha")
+        .name(kind.id + "-spectral-block-fill-alpha")
         .description("Fill alpha for block targets in SPECTRAL mode (0 = invisible, 30 = subtle).")
         .defaultValue(30).min(0).max(120).sliderMax(80)
-        .visible(() -> renderMode.get() == RenderMode.SPECTRAL)
+        .visible(() -> editing() && (effective(renderMode, owner.render) == RenderMode.SPECTRAL))
         .build()
     );
 
     private final Setting<Double> pulseSpeed = sgGeneral.add(new DoubleSetting.Builder()
-        .name("pulse-speed")
+        .name(kind.id + "-pulse-speed")
         .description("Pulse cycle speed. 1.0 = one full fade in/out per second.")
         .defaultValue(1.0).min(0.1).max(5.0).sliderMax(3.0)
-        .visible(() -> renderMode.get() == RenderMode.PULSE).build()
+        .visible(() -> editing() && (effective(renderMode, owner.render) == RenderMode.PULSE)).build()
     );
 
     private final Setting<Integer> pulseMinAlpha = sgGeneral.add(new IntSetting.Builder()
-        .name("pulse-min-alpha")
+        .name(kind.id + "-pulse-min-alpha")
         .description("Lowest alpha reached during the pulse (0 = invisible).")
         .defaultValue(15).min(0).max(255).sliderMax(100)
-        .visible(() -> renderMode.get() == RenderMode.PULSE)
+        .visible(() -> editing() && (effective(renderMode, owner.render) == RenderMode.PULSE))
         .build()
     );
 
     private final Setting<Integer> pulseMaxAlpha = sgGeneral.add(new IntSetting.Builder()
-        .name("pulse-max-alpha")
+        .name(kind.id + "-pulse-max-alpha")
         .description("Peak alpha reached during the pulse.")
         .defaultValue(220).min(15).max(255).sliderMax(255)
-        .visible(() -> renderMode.get() == RenderMode.PULSE)
+        .visible(() -> editing() && (effective(renderMode, owner.render) == RenderMode.PULSE))
         .build()
     );
 
@@ -217,32 +201,32 @@ public class ManorAssistant extends Module {
     // ═══════════════════════════════════════════════════════════════════════════
 
     private final Setting<Boolean> trackContainers = sgBlocks.add(new BoolSetting.Builder()
-        .name("track-chests").description("Highlight standard chests.").defaultValue(true)
-        .build()
+        .name(kind.id + "-track-chests").description("Highlight standard chests.").defaultValue(true)
+        .visible(this::editing).build()
     );
 
     private final Setting<SettingColor> containerColor = sgBlocks.add(new ColorSetting.Builder()
-        .name("chest-color").description("Color for standard chests.")
+        .name(kind.id + "-chest-color").description("Color for standard chests.")
         .defaultValue(new SettingColor(0, 0, 255, 255))
-        .visible(trackContainers::get).build()
+        .visible(() -> editing() && (trackContainers.get())).build()
     );
 
     private final Setting<Boolean> trackSecretContainers = sgBlocks.add(new BoolSetting.Builder()
-        .name("track-secret-chests").description("Highlight chests hidden inside walls (secret rooms).").defaultValue(true)
-        .build()
+        .name(kind.id + "-track-secret-chests").description("Highlight chests hidden inside walls (secret rooms).").defaultValue(true)
+        .visible(this::editing).build()
     );
 
     private final Setting<SettingColor> secretContainerColor = sgBlocks.add(new ColorSetting.Builder()
-        .name("secret-chest-color").description("Color for hidden chests.")
+        .name(kind.id + "-secret-chest-color").description("Color for hidden chests.")
         .defaultValue(new SettingColor(255, 0, 255, 255))
-        .visible(trackSecretContainers::get).build()
+        .visible(() -> editing() && (trackSecretContainers.get())).build()
     );
 
     private final Setting<List<Item>> containerWhitelist = sgBlocks.add(new ItemListSetting.Builder()
-        .name("chest-whitelist")
+        .name(kind.id + "-chest-whitelist")
         .description("Items to alert you about when opening Chests.")
         .defaultValue(List.of(
-            Items.NETHERITE_BLOCK, Items.NETHERITE_INGOT, Items.DIAMOND, 
+            Items.NETHERITE_BLOCK, Items.NETHERITE_INGOT, Items.DIAMOND,
             Items.DIAMOND_SWORD, Items.DIAMOND_PICKAXE, Items.DIAMOND_AXE, Items.DIAMOND_SHOVEL, Items.DIAMOND_HOE,
             Items.DIAMOND_HELMET, Items.DIAMOND_CHESTPLATE, Items.DIAMOND_LEGGINGS, Items.DIAMOND_BOOTS,
             Items.ENDER_CHEST, Items.ENCHANTED_GOLDEN_APPLE, Items.ELYTRA,
@@ -257,7 +241,7 @@ public class ManorAssistant extends Module {
             Items.VEX_ARMOR_TRIM_SMITHING_TEMPLATE,
             Items.TOTEM_OF_UNDYING, Items.WIND_CHARGE, Items.BOOK
         ))
-        .build()
+        .visible(this::editing).build()
     );
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -265,36 +249,36 @@ public class ManorAssistant extends Module {
     // ═══════════════════════════════════════════════════════════════════════════
 
     private final Setting<Boolean> trackEvokers = sgEntities.add(new BoolSetting.Builder()
-        .name("track-evokers").description("Highlights Evokers (Totem dropers).").defaultValue(true)
-        .build()
+        .name(kind.id + "-track-evokers").description("Highlights Evokers (Totem dropers).").defaultValue(true)
+        .visible(this::editing).build()
     );
 
     private final Setting<SettingColor> evokerColor = sgEntities.add(new ColorSetting.Builder()
-        .name("evoker-color").description("Color for Evokers.")
+        .name(kind.id + "-evoker-color").description("Color for Evokers.")
         .defaultValue(new SettingColor(150, 0, 255, 255))
-        .visible(trackEvokers::get).build()
+        .visible(() -> editing() && (trackEvokers.get())).build()
     );
 
     private final Setting<Boolean> trackVindicators = sgEntities.add(new BoolSetting.Builder()
-        .name("track-vindicators").description("Highlights Vindicators (Axe mob).").defaultValue(true)
-        .build()
+        .name(kind.id + "-track-vindicators").description("Highlights Vindicators (Axe mob).").defaultValue(true)
+        .visible(this::editing).build()
     );
 
     private final Setting<SettingColor> vindicatorColor = sgEntities.add(new ColorSetting.Builder()
-        .name("vindicator-color").description("Color for Vindicators.")
+        .name(kind.id + "-vindicator-color").description("Color for Vindicators.")
         .defaultValue(new SettingColor(255, 100, 0, 255))
-        .visible(trackVindicators::get).build()
+        .visible(() -> editing() && (trackVindicators.get())).build()
     );
 
     private final Setting<Boolean> trackDroppedTotems = sgEntities.add(new BoolSetting.Builder()
-        .name("track-dropped-totems").description("Highlights dropped Totems of Undying with a massive beam.").defaultValue(true)
-        .build()
+        .name(kind.id + "-track-dropped-totems").description("Highlights dropped Totems of Undying with a massive beam.").defaultValue(true)
+        .visible(this::editing).build()
     );
 
     private final Setting<SettingColor> totemColor = sgEntities.add(new ColorSetting.Builder()
-        .name("totem-color").description("Color for dropped Totems.")
+        .name(kind.id + "-totem-color").description("Color for dropped Totems.")
         .defaultValue(new SettingColor(255, 215, 0, 255))
-        .visible(trackDroppedTotems::get).build()
+        .visible(() -> editing() && (trackDroppedTotems.get())).build()
     );
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -302,60 +286,48 @@ public class ManorAssistant extends Module {
     // ═══════════════════════════════════════════════════════════════════════════
 
     private final Setting<Boolean> enableAlerts = sgAutomation.add(new BoolSetting.Builder()
-        .name("enable-alerts")
+        .name(kind.id + "-enable-alerts")
         .description("Master toggle for audio cues and loot announcements.")
         .defaultValue(true)
-        .build()
+        .visible(this::local).build()
     );
 
     private final Setting<AlertSound> alertSound = sgAutomation.add(new EnumSetting.Builder<AlertSound>()
-        .name("alert-sound")
+        .name(kind.id + "-alert-sound")
         .description("Which sound to play for module alerts.")
         .defaultValue(AlertSound.EVOKER_CAST)
-        .visible(enableAlerts::get)
+        .visible(() -> local() && (effective(enableAlerts, owner.alerts)))
         .build()
     );
 
     private final Setting<Double> alertVolume = sgAutomation.add(new DoubleSetting.Builder()
-        .name("alert-volume")
+        .name(kind.id + "-alert-volume")
         .description("Volume of the alert sound. Goes up to 5.0 for extra loud alerts.")
         .defaultValue(1.0).min(0).max(5.0).sliderMax(5.0)
-        .visible(enableAlerts::get)
+        .visible(() -> local() && (effective(enableAlerts, owner.alerts)))
         .build()
     );
 
     private final Setting<Boolean> autoOpenChests = sgAutomation.add(new BoolSetting.Builder()
-        .name("auto-open-chests")
+        .name(kind.id + "-auto-open-chests")
         .description("Automatically opens nearby chests.")
-        .defaultValue(true)
-        .build()
-    );
-
-    private final Setting<Boolean> disconnectOnPlayer = sgSafety.add(new BoolSetting.Builder()
-        .name("disconnect-on-player")
-        .description("Instantly disconnects from the server if another player enters render distance.")
-        .defaultValue(false).build()
-    );
-
-    private final Setting<Boolean> autoDisableOnLowHealth = sgSafety.add(new BoolSetting.Builder()
-        .name("auto-disable-on-low-health")
-        .description("Disables the module if health is critical.")
-        .defaultValue(true).build()
+        .defaultValue(false)
+        .visible(this::editing).build()
     );
 
     // ═══════════════════════════════════════════════════════════════════════════
     // Constructor & Lifecycle
     // ═══════════════════════════════════════════════════════════════════════════
 
-    public ManorAssistant() {
-        super(Tim.CATEGORY, "manor-assistant", "Highlights Woodland Manor elements: secret chests, evokers, vindicators, and dropped totems.");
-    }
+    ManorAssistant(LandmarkAssistant owner) { super(owner, Kind.Manor); }
 
     @Override
     public void onActivate() {
         targets.clear();
-        scannedChunks.clear();
+        visited.clear();
         checkedContainers.clear();
+        wasAutoOpened = false;
+        interactTimeoutTimer = 0;
         notifiedEvokers.clear();
         notifiedVindicators.clear();
         notifiedTotems.clear();
@@ -374,22 +346,20 @@ public class ManorAssistant extends Module {
     // Event Handlers
     // ═══════════════════════════════════════════════════════════════════════════
 
-    @EventHandler
-    private void onTick(TickEvent.Post event) {
+    @Override
+    void onTick(TickEvent.Post event) {
         if (mc.player == null || mc.world == null) return;
-        if (performSafetyChecks()) return;
-        checkForPlayers();
         updateContainerLogic();
-        checkOpenedContainerLoot(); 
+        checkOpenedContainerLoot();
         updateScanningLogic();
     }
 
-    @EventHandler
-    private void onRender(Render3DEvent event) {
+    @Override
+    void onRender(Render3DEvent event) {
         if (mc.player == null || mc.world == null) return;
 
-        boolean isSpectral = renderMode.get() == RenderMode.SPECTRAL;
-        boolean isPulse = renderMode.get() == RenderMode.PULSE;
+        boolean isSpectral = effective(renderMode, owner.render) == RenderMode.SPECTRAL;
+        boolean isPulse = effective(renderMode, owner.render) == RenderMode.PULSE;
         Set<BlockPos> toRemove = new HashSet<>();
 
         for (Map.Entry<BlockPos, TargetType> entry : targets.entrySet()) {
@@ -435,22 +405,7 @@ public class ManorAssistant extends Module {
     // ═══════════════════════════════════════════════════════════════════════════
 
     private void updateScanningLogic() {
-        if (mc.world.getRegistryKey() == null) return;
-        if (dimensionChangeCooldown > 0) { dimensionChangeCooldown--; return; }
-
-        String currDim = mc.world.getRegistryKey().getValue().toString();
-        if (!currDim.equals(lastDimension)) {
-            dimensionChangeCooldown = DIMENSION_CHANGE_COOLDOWN_TICKS;
-            lastDimension = currDim;
-            targets.clear();
-            scannedChunks.clear();
-            GlowingRegistry.clear(ManorAssistant.class);
-            return;
-        }
-
         BlockPos playerPos = mc.player.getBlockPos();
-        int centerChunkX = playerPos.getX() >> 4;
-        int centerChunkZ = playerPos.getZ() >> 4;
 
         cleanupDistantTargets(playerPos);
         GlowingRegistry.clear(ManorAssistant.class);
@@ -458,14 +413,13 @@ public class ManorAssistant extends Module {
         scanVindicators();
         scanDroppedTotems();
         pruneBlockTargets();
-        scanNewChunks(centerChunkX, centerChunkZ);
     }
 
     private void scanEvokers() {
         evokerTargets.clear();
         if (!trackEvokers.get()) return;
 
-        int blockRange = range.get() * 16;
+        int blockRange = scanRange() * 16;
         Box searchBox = new Box(mc.player.getBlockPos()).expand(blockRange);
         Set<Integer> currentIds = new HashSet<>();
 
@@ -473,14 +427,14 @@ public class ManorAssistant extends Module {
             evokerTargets.add(evoker);
             currentIds.add(evoker.getId());
 
-            if (renderMode.get() == RenderMode.SPECTRAL) {
+            if (effective(renderMode, owner.render) == RenderMode.SPECTRAL) {
                 GlowingRegistry.add(ManorAssistant.class, evoker.getId(), toArgb(evokerColor.get()));
             } else {
                 GlowingRegistry.remove(ManorAssistant.class, evoker.getId());
             }
 
             if (notifiedEvokers.add(evoker.getId())) {
-                if (enableAlerts.get()) {
+                if (effective(enableAlerts, owner.alerts)) {
                     info("§dEvoker Detected! Watch for Vexes.");
                     playAlert();
                 }
@@ -493,7 +447,7 @@ public class ManorAssistant extends Module {
         vindicatorTargets.clear();
         if (!trackVindicators.get()) return;
 
-        int blockRange = range.get() * 16;
+        int blockRange = scanRange() * 16;
         Box searchBox = new Box(mc.player.getBlockPos()).expand(blockRange);
         Set<Integer> currentIds = new HashSet<>();
 
@@ -501,14 +455,14 @@ public class ManorAssistant extends Module {
             vindicatorTargets.add(vindicator);
             currentIds.add(vindicator.getId());
 
-            if (renderMode.get() == RenderMode.SPECTRAL) {
+            if (effective(renderMode, owner.render) == RenderMode.SPECTRAL) {
                 GlowingRegistry.add(ManorAssistant.class, vindicator.getId(), toArgb(vindicatorColor.get()));
             } else {
                 GlowingRegistry.remove(ManorAssistant.class, vindicator.getId());
             }
 
             if (notifiedVindicators.add(vindicator.getId())) {
-                if (enableAlerts.get()) {
+                if (effective(enableAlerts, owner.alerts)) {
                     info("§6Vindicator Detected!");
                     playAlert();
                 }
@@ -521,7 +475,7 @@ public class ManorAssistant extends Module {
         totemDrops.clear();
         if (!trackDroppedTotems.get()) return;
 
-        int blockRange = range.get() * 16;
+        int blockRange = scanRange() * 16;
         Box searchBox = new Box(mc.player.getBlockPos()).expand(blockRange);
         Set<Integer> currentIds = new HashSet<>();
 
@@ -530,13 +484,13 @@ public class ManorAssistant extends Module {
                 totemDrops.add(item);
                 currentIds.add(item.getId());
 
-                if (renderMode.get() == RenderMode.SPECTRAL) {
+                if (effective(renderMode, owner.render) == RenderMode.SPECTRAL) {
                     GlowingRegistry.add(ManorAssistant.class, item.getId(), toArgb(totemColor.get()));
                 }
 
                 if (notifiedTotems.add(item.getId())) {
                     totalTotemsFound++;
-                    if (enableAlerts.get()) {
+                    if (effective(enableAlerts, owner.alerts)) {
                         info("§6§lTOTEM OF UNDYING DROPPED! §ePick it up!");
                         playAlert();
                     }
@@ -546,74 +500,28 @@ public class ManorAssistant extends Module {
         notifiedTotems.retainAll(currentIds);
     }
 
-    private void scanNewChunks(int centerChunkX, int centerChunkZ) {
-        int r = range.get();
-        int rSq = r * r;
-
-        scannedChunks.removeIf(cp -> {
-            int dx = cp.x - centerChunkX;
-            int dz = cp.z - centerChunkZ;
-            return dx * dx + dz * dz > rSq;
+    @Override void collect(LandmarkFindings findings) {
+        targets.forEach((pos, type) -> {
+            if (getColor(type) != null) report(findings, pos, type.name(), false);
         });
-
-        int chunksScanned = 0;
-        int limit = 10;
-
-        outer:
-        for (int d = 0; d <= r; d++) {
-            int minX = -d, maxX = d, minZ = -d, maxZ = d;
-
-            for (int x = minX; x <= maxX; x++) {
-                if (processChunk(centerChunkX + x, centerChunkZ + minZ, rSq, centerChunkX, centerChunkZ)) chunksScanned++;
-                if (chunksScanned >= limit) break outer;
-                if (minZ != maxZ) {
-                    if (processChunk(centerChunkX + x, centerChunkZ + maxZ, rSq, centerChunkX, centerChunkZ)) chunksScanned++;
-                    if (chunksScanned >= limit) break outer;
-                }
-            }
-
-            for (int z = minZ + 1; z < maxZ; z++) {
-                if (processChunk(centerChunkX + minX, centerChunkZ + z, rSq, centerChunkX, centerChunkZ)) chunksScanned++;
-                if (chunksScanned >= limit) break outer;
-                if (minX != maxX) {
-                    if (processChunk(centerChunkX + maxX, centerChunkZ + z, rSq, centerChunkX, centerChunkZ)) chunksScanned++;
-                    if (chunksScanned >= limit) break outer;
-                }
-            }
-        }
+        if (trackEvokers.get()) entities(findings, evokerTargets, "Evoker", true);
+        if (trackVindicators.get()) entities(findings, vindicatorTargets, "Vindicator", true);
+        if (trackDroppedTotems.get()) entities(findings, totemDrops, "Totem", false);
     }
 
-    private boolean processChunk(int cx, int cz, int rSq, int centerChunkX, int centerChunkZ) {
-        int dx = cx - centerChunkX, dz = cz - centerChunkZ;
-        if (dx * dx + dz * dz > rSq) return false;
+    @Override int scanRange() { return effective(range, owner.range); }
 
-        ChunkPos cp = new ChunkPos(cx, cz);
-        if (scannedChunks.contains(cp)) return false;
-        if (!mc.world.getChunkManager().isChunkLoaded(cx, cz)) return false;
+    @Override void scanBlock(BlockEntity be) {
+        int minY = manorYLevel.get();
 
-        WorldChunk chunk = mc.world.getChunk(cx, cz);
-        scanBlockEntitiesInChunk(chunk);
-        scannedChunks.add(cp);
-        return true;
-    }
+        BlockPos pos = be.getPos();
+        if (pos.getY() < minY) return;
 
-    // ═══════════════════════════════════════════════════════════════════════════
-    // Block Entity Scanning
-    // ═══════════════════════════════════════════════════════════════════════════
-
-    private void scanBlockEntitiesInChunk(WorldChunk chunk) {
-        int minY = manorYLevel.get(); 
-
-        for (BlockEntity be : chunk.getBlockEntities().values()) {
-            BlockPos pos = be.getPos();
-            if (pos.getY() < minY) continue;
-
-            if (be instanceof ChestBlockEntity) {
-                if (isSecretChest(pos)) {
-                    targets.put(pos, TargetType.SECRET_CONTAINER);
-                } else {
-                    targets.put(pos, TargetType.CONTAINER);
-                }
+        if (be instanceof ChestBlockEntity) {
+            if (isSecretChest(pos)) {
+                targets.put(pos, TargetType.SECRET_CONTAINER);
+            } else {
+                targets.put(pos, TargetType.CONTAINER);
             }
         }
     }
@@ -636,7 +544,7 @@ public class ManorAssistant extends Module {
 
     private void updateContainerLogic() {
         if (!autoOpenChests.get()) return;
-        
+
         if (interactTimeoutTimer > 0) interactTimeoutTimer--;
 
         if (mc.currentScreen == null && !wasAutoOpened) {
@@ -648,13 +556,14 @@ public class ManorAssistant extends Module {
                 .sorted(Comparator.comparingDouble(pos -> pos.getSquaredDistance(com.example.addon.utils.MinecraftCompat.position(mc.player))))
                 .toList();
 
-            if (!nearbyChests.isEmpty()) {
+            if (!nearbyChests.isEmpty() && owner.claimInteraction()) {
                 BlockPos pos = nearbyChests.get(0);
                 checkedContainers.add(pos);
                 wasAutoOpened = true;
                 interactTimeoutTimer = INTERACT_TIMEOUT_TICKS;
 
                 Rotations.rotate(Rotations.getYaw(pos), Rotations.getPitch(pos), () -> {
+                    if (!isActive() || !autoOpenChests.get() || !LandmarkScan.inGame() || mc.player == null) return;
                     BlockHitResult hit = new BlockHitResult(Vec3d.ofCenter(pos), Direction.UP, pos, false);
                     mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit);
                     mc.player.swingHand(Hand.MAIN_HAND);
@@ -672,15 +581,19 @@ public class ManorAssistant extends Module {
                 hasAlertedForCurrentScreen = true;
                 return;
             }
-            
+
             if (!hasAlertedForCurrentScreen) {
                 for (int i = 0; i < screen.getScreenHandler().slots.size(); i++) {
                     Slot slot = screen.getScreenHandler().slots.get(i);
                     // Ignore player's own inventory contents to prevent false triggers
                     if (slot.inventory instanceof PlayerInventory) continue;
-                    
+
                     ItemStack stack = slot.getStack();
-                    if (!stack.isEmpty() && containerWhitelist.get().contains(stack.getItem())) {
+                    if (!stack.isEmpty() && containerWhitelist.get().contains(stack.getItem()) && effective(enableAlerts, owner.alerts)) {
+                        if (!owner.claimLootAlert(screen)) {
+                            hasAlertedForCurrentScreen = true;
+                            return;
+                        }
                         info("§cRare loot found in chest: §e" + stack.getName().getString() + "§c!");
                         playAlert();
                         hasAlertedForCurrentScreen = true;
@@ -693,28 +606,19 @@ public class ManorAssistant extends Module {
         }
     }
 
-    private void checkForPlayers() {
-        if (!disconnectOnPlayer.get()) return;
-        for (PlayerEntity player : mc.world.getPlayers()) {
-            if (player == mc.player || player.isSpectator()) continue;
-            if (player.distanceTo(mc.player) < 128) {
-                info("§cPlayer detected in render distance! Disconnecting...");
-                mc.getNetworkHandler().getConnection().disconnect(new DisconnectionInfo(Text.literal("Player detected in render distance")));
-                return;
-            }
-        }
-    }
-
     private void playAlert() {
         if (mc.player == null) return;
-        SoundEvent sound = switch (alertSound.get()) {
+        if (!effective(enableAlerts, owner.alerts)) return;
+        AlertSound selected = override.get() || owner.sound.get() == LandmarkAssistant.Sound.Tracker
+            ? alertSound.get() : AlertSound.valueOf(owner.sound.get().name());
+        SoundEvent sound = switch (selected) {
             case LEVEL_UP -> SoundEvents.ENTITY_PLAYER_LEVELUP;
             case TOTEM_USE -> SoundEvents.ITEM_TOTEM_USE;
             case EXPERIENCE_ORB -> SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP;
             case BELL -> SoundEvents.BLOCK_BELL_USE;
             case EVOKER_CAST -> SoundEvents.ENTITY_EVOKER_CAST_SPELL;
         };
-        mc.player.playSound(sound, alertVolume.get().floatValue(), 1.0f);
+        mc.player.playSound(sound, effective(alertVolume, owner.volume).floatValue(), 1.0f);
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
@@ -829,7 +733,7 @@ public class ManorAssistant extends Module {
                 }
             } else {
                 toRemove.add(pos);
-                scannedChunks.remove(new ChunkPos(chunkX, chunkZ));
+                visited.remove(new ChunkPos(chunkX, chunkZ));
             }
         }
         for (BlockPos pos : toRemove) {
@@ -838,7 +742,7 @@ public class ManorAssistant extends Module {
     }
 
     private void cleanupDistantTargets(BlockPos playerPos) {
-        int r = range.get();
+        int r = scanRange();
         int pChunkX = playerPos.getX() >> 4;
         int pChunkZ = playerPos.getZ() >> 4;
 
@@ -847,23 +751,11 @@ public class ManorAssistant extends Module {
             int dx = (pos.getX() >> 4) - pChunkX;
             int dz = (pos.getZ() >> 4) - pChunkZ;
             if (dx * dx + dz * dz > r * r) {
-                scannedChunks.remove(new ChunkPos(pos.getX() >> 4, pos.getZ() >> 4));
+                visited.remove(new ChunkPos(pos.getX() >> 4, pos.getZ() >> 4));
                 return true;
             }
             return false;
         });
-    }
-
-    private boolean performSafetyChecks() {
-        if (!autoDisableOnLowHealth.get()) return false;
-        boolean hasTotem = mc.player.getOffHandStack().isOf(Items.TOTEM_OF_UNDYING)
-            || mc.player.getMainHandStack().isOf(Items.TOTEM_OF_UNDYING);
-        if (hasTotem && mc.player.getHealth() <= 6) { 
-            error("Health is critical, disabling to prevent totem pop.");
-            toggle();
-            return true;
-        }
-        return false;
     }
 
     private SettingColor withAlpha(SettingColor color, int alpha) {

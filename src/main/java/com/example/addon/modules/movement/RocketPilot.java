@@ -9,11 +9,15 @@ import java.util.Set;
 
 import com.example.addon.Tim;
 import com.example.addon.utils.MeteorCompat;
-import com.example.addon.utils.XaeroMinimapWaypoints;
+import com.example.addon.utils.movement.FlightMarkers;
+import com.example.addon.utils.movement.MapApproach;
+import meteordevelopment.meteorclient.events.game.GameLeftEvent;
 import com.example.addon.utils.movement.AreaScout;
+import com.example.addon.utils.movement.ScoutQueue;
 import com.example.addon.utils.movement.ScoutConditions;
 import com.example.addon.utils.movement.XaeroScoutMap;
 import com.example.addon.utils.movement.ElytraTakeoffSequence;
+import com.example.addon.utils.movement.RocketFlightControl;
 import com.example.addon.utils.movement.ScoutFlightSteering;
 
 import baritone.api.BaritoneAPI;
@@ -62,24 +66,20 @@ import static org.lwjgl.glfw.GLFW.GLFW_KEY_F3;
 
 public class RocketPilot extends Module {
 
-    public enum FlightMode { None, Normal, Pitch40, AltitudeBounce, Ebounce }
+    public enum FlightMode { None, Normal, Pitch40, Ebounce }
 
     public enum FlightPattern {
         Manual,
         Drunk,
         Grid,
         Circle,
-        Hexagon,
-        Triangle,
-        ZigZag,
-        FigureEight,
         Sweep,
         AreaScout
     }
 
     public enum DrunkBias { None, North, South, East, West, PositiveOnly, NegativeOnly, NegPos, PosNeg }
 
-    public enum DrunkSpiralMode { None, Grid, Circle, Hexagon, Triangle }
+    public enum DrunkSpiralMode { None, Grid, Circle }
 
     private static final int   TAKEOFF_GRACE_TICKS       = 40;
     private static final float ELYTRA_LOW_PERCENT        = 5.0f;
@@ -107,7 +107,6 @@ public class RocketPilot extends Module {
 
     private final SettingGroup sgFlight       = settings.createGroup("Flight");
     private final SettingGroup sgPitch40      = settings.createGroup("Pitch40");
-    private final SettingGroup sgBounce       = settings.createGroup("Altitude Bounce");
     private final SettingGroup sgEbounce      = settings.createGroup("Ebounce");
     private final SettingGroup sgSweep        = settings.createGroup("Sweep Pattern");
     private final SettingGroup sgPatterns     = settings.createGroup("Patterns");
@@ -134,7 +133,6 @@ public class RocketPilot extends Module {
 
             switch (v) {
                 case Pitch40        -> info("Pitch40 mode enabled.");
-                case AltitudeBounce -> info("Altitude Bounce mode enabled.");
                 case Ebounce        -> info("Ebounce mode enabled.");
                 case None           -> info("Flight pitch control disabled.");
                 default             -> info("Normal flight mode enabled.");
@@ -290,12 +288,23 @@ public class RocketPilot extends Module {
         .build()
     );
 
+    private final Setting<Boolean> showMapOptions = sgPatterns.add(new BoolSetting.Builder()
+        .name("show-map-options")
+        .description("Show Rocket Pilot actions in Xaero's World Map right-click menu.")
+        .defaultValue(true)
+        .build()
+    );
+
+    public final Setting<Boolean> lastGridWasCircle = sgPatterns.add(new BoolSetting.Builder()
+        .name("last-grid-was-circle").defaultValue(false).visible(() -> false).build());
+
     public final Setting<FlightPattern> flightPattern = sgPatterns.add(new EnumSetting.Builder<FlightPattern>()
         .name("flight-pattern")
-        .description("The flight pattern to follow. Manual allows free mouse look.")
+        .description("Manual steers only while approaching a map target.")
         .defaultValue(FlightPattern.Manual)
         .visible(() -> flightMode.get() != FlightMode.Ebounce)
-        .onChanged(v -> { 
+        .onChanged(v -> {
+            if (v == FlightPattern.Grid || v == FlightPattern.Circle) lastGridWasCircle.set(v == FlightPattern.Circle);
             resetPatternState();
             resetDrunkSpiralState();
         })
@@ -343,56 +352,6 @@ public class RocketPilot extends Module {
         .description("Relocates the sweep pattern origin to your position if you manually fly too far from the current target.")
         .defaultValue(true)
         .visible(() -> flightMode.get() != FlightMode.Ebounce && flightPattern.get() == FlightPattern.Sweep)
-        .build()
-    );
-
-    private final Setting<Double> bounceClimbPitch = sgBounce.add(new DoubleSetting.Builder()
-        .name("climb-pitch")
-        .description("Pitch angle while climbing aggressively (negative = nose up).")
-        .defaultValue(-35.0)
-        .min(-60.0).max(-5.0)
-        .sliderRange(-50.0, -10.0)
-        .visible(() -> flightMode.get() == FlightMode.AltitudeBounce)
-        .build()
-    );
-
-    private final Setting<Double> bounceGlidePitch = sgBounce.add(new DoubleSetting.Builder()
-        .name("glide-pitch")
-        .description("Pitch angle during the glide descent phase (positive = nose down).")
-        .defaultValue(20.0)
-        .min(5.0).max(60.0)
-        .sliderRange(5.0, 45.0)
-        .visible(() -> flightMode.get() == FlightMode.AltitudeBounce)
-        .build()
-    );
-
-    private final Setting<Double> bouncePeakY = sgBounce.add(new DoubleSetting.Builder()
-        .name("peak-y")
-        .description("Y level to reach before cutting rockets and beginning the glide.")
-        .defaultValue(130.0)
-        .min(-64.0).max(10000.0)
-        .sliderRange(64.0, 256.0)
-        .visible(() -> flightMode.get() == FlightMode.AltitudeBounce)
-        .build()
-    );
-
-    private final Setting<Double> bounceFloorY = sgBounce.add(new DoubleSetting.Builder()
-        .name("floor-y")
-        .description("Y level at which the glide ends and the climb begins again.")
-        .defaultValue(100.0)
-        .min(-64.0).max(320.0)
-        .sliderRange(64.0, 256.0)
-        .visible(() -> flightMode.get() == FlightMode.AltitudeBounce)
-        .build()
-    );
-
-    private final Setting<Double> bouncePitchSmoothing = sgBounce.add(new DoubleSetting.Builder()
-        .name("pitch-smoothing")
-        .description("How smoothly to transition between climb and glide pitches.")
-        .defaultValue(0.08)
-        .min(0.01).max(1.0)
-        .sliderRange(0.02, 0.3)
-        .visible(() -> flightMode.get() == FlightMode.AltitudeBounce)
         .build()
     );
 
@@ -451,6 +410,34 @@ public class RocketPilot extends Module {
     private final Setting<SettingColor> scoutOutlineColor = sgPatterns.add(new ColorSetting.Builder()
         .name("scout-outline-color").description("Colour and opacity of the Area Scout boundary on Xaero's map.")
         .defaultValue(new SettingColor(71, 153, 255, 153)).visible(this::isScoutMode).build());
+
+    private final Setting<Integer> scoutQueueCount = sgPatterns.add(new IntSetting.Builder()
+        .name("scout-queued-areas").description("Additional adjacent areas to save when creating an area.")
+        .defaultValue(0).min(0).max(ScoutQueue.MAX_QUEUED).sliderRange(0, ScoutQueue.MAX_QUEUED).visible(this::isScoutMode).build());
+
+    private final Setting<ScoutQueue.Direction> scoutQueueDirection = sgPatterns.add(new EnumSetting.Builder<ScoutQueue.Direction>()
+        .name("scout-queue-direction").description("Direction of the adjacent queued areas.")
+        .defaultValue(ScoutQueue.Direction.North).visible(() -> isScoutMode() && scoutQueueCount.get() > 0).build());
+
+    private final Setting<Boolean> showScoutQueue = sgPatterns.add(new BoolSetting.Builder()
+        .name("show-scout-queue").description("Show queued area outlines on Xaero's map.")
+        .defaultValue(true).visible(this::isScoutMode).build());
+
+    private final Setting<Boolean> colorScoutQueue = sgPatterns.add(new BoolSetting.Builder()
+        .name("color-scout-queue").description("Use a different outline colour for each queued area.")
+        .defaultValue(true).visible(() -> isScoutMode() && showScoutQueue.get()).build());
+
+    private final Setting<Boolean> notifyScoutArea = sgPatterns.add(new BoolSetting.Builder()
+        .name("notify-scout-area").description("Announce each completed area in chat.")
+        .defaultValue(true).visible(this::isScoutMode).build());
+
+    private final Setting<Keybind> skipScoutAreaKey = sgPatterns.add(new KeybindSetting.Builder()
+        .name("skip-scout-area").description("Skip the current area and continue with the queue.")
+        .defaultValue(Keybind.none()).visible(this::isScoutMode).action(this::skipScoutArea).build());
+
+    private final Setting<Keybind> clearScoutQueueKey = sgPatterns.add(new KeybindSetting.Builder()
+        .name("clear-scout-queue").description("Remove queued areas without stopping the current area.")
+        .defaultValue(Keybind.none()).visible(this::isScoutMode).action(this::clearScoutQueue).build());
 
     private final Setting<Keybind> scoutKey = sgPatterns.add(new KeybindSetting.Builder()
         .name("start-stop-scout").description("Start scouting the saved area, or stop scouting and return to Manual flight.")
@@ -527,68 +514,6 @@ public class RocketPilot extends Module {
         .min(1)
         .sliderRange(1, 16)
         .visible(() -> flightMode.get() != FlightMode.Ebounce && flightPattern.get() == FlightPattern.Circle)
-        .build()
-    );
-
-    private final Setting<Integer> hexagonSideLength = sgPatterns.add(new IntSetting.Builder()
-        .name("hexagon-side-length")
-        .description("Side length of the hexagon in chunks.")
-        .defaultValue(4).min(1).sliderRange(1, 32)
-        .visible(() -> flightMode.get() != FlightMode.Ebounce && flightPattern.get() == FlightPattern.Hexagon)
-        .build()
-    );
-
-    private final Setting<Integer> hexagonExpansion = sgPatterns.add(new IntSetting.Builder()
-        .name("hexagon-expansion")
-        .description("Chunks the hexagon side length grows per full rotation.")
-        .defaultValue(2).min(1).sliderRange(1, 16)
-        .visible(() -> flightMode.get() != FlightMode.Ebounce && flightPattern.get() == FlightPattern.Hexagon)
-        .build()
-    );
-
-    private final Setting<Integer> triangleSideLength = sgPatterns.add(new IntSetting.Builder()
-        .name("triangle-side-length")
-        .description("Side length of the triangle in chunks.")
-        .defaultValue(6).min(1).sliderRange(1, 32)
-        .visible(() -> flightMode.get() != FlightMode.Ebounce && flightPattern.get() == FlightPattern.Triangle)
-        .build()
-    );
-
-    private final Setting<Integer> triangleExpansion = sgPatterns.add(new IntSetting.Builder()
-        .name("triangle-expansion")
-        .description("Chunks the triangle side length grows per full rotation.")
-        .defaultValue(3).min(1).sliderRange(1, 16)
-        .visible(() -> flightMode.get() != FlightMode.Ebounce && flightPattern.get() == FlightPattern.Triangle)
-        .build()
-    );
-
-    private final Setting<Integer> zigzagLegLength = sgPatterns.add(new IntSetting.Builder()
-        .name("zigzag-leg-length")
-        .description("Length of each zigzag leg in chunks.")
-        .defaultValue(5)
-        .min(1)
-        .sliderRange(1, 50)
-        .visible(() -> flightMode.get() != FlightMode.Ebounce && flightPattern.get() == FlightPattern.ZigZag)
-        .build()
-    );
-
-    private final Setting<Double> zigzagAngle = sgPatterns.add(new DoubleSetting.Builder()
-        .name("zigzag-angle")
-        .description("Turn angle at each ZigZag corner (degrees from forward).")
-        .defaultValue(45.0)
-        .min(10.0).max(80.0)
-        .sliderRange(10.0, 80.0)
-        .visible(() -> flightMode.get() != FlightMode.Ebounce && flightPattern.get() == FlightPattern.ZigZag)
-        .build()
-    );
-
-    private final Setting<Integer> figureEightRadius = sgPatterns.add(new IntSetting.Builder()
-        .name("figure-eight-radius")
-        .description("Radius of the loops in chunks.")
-        .defaultValue(5)
-        .min(1)
-        .sliderRange(1, 20)
-        .visible(() -> flightMode.get() != FlightMode.Ebounce && flightPattern.get() == FlightPattern.FigureEight)
         .build()
     );
 
@@ -670,42 +595,6 @@ public class RocketPilot extends Module {
         .defaultValue(2).min(1).sliderRange(1, 8)
         .visible(() -> flightMode.get() != FlightMode.Ebounce && flightPattern.get() == FlightPattern.Drunk
                     && drunkSpiralMode.get() == DrunkSpiralMode.Circle)
-        .build()
-    );
-
-    private final Setting<Integer> drunkHexagonSideLength = sgDrunk.add(new IntSetting.Builder()
-        .name("drunk-hexagon-side-length")
-        .description("Side length (chunks) of each hexagon edge when spiral-mode is Hexagon.")
-        .defaultValue(4).min(1).sliderRange(1, 32)
-        .visible(() -> flightMode.get() != FlightMode.Ebounce && flightPattern.get() == FlightPattern.Drunk
-                    && drunkSpiralMode.get() == DrunkSpiralMode.Hexagon)
-        .build()
-    );
-
-    private final Setting<Integer> drunkHexagonExpansion = sgDrunk.add(new IntSetting.Builder()
-        .name("drunk-hexagon-expansion")
-        .description("Chunks the hexagon side length grows per full rotation.")
-        .defaultValue(2).min(1).sliderRange(1, 16)
-        .visible(() -> flightMode.get() != FlightMode.Ebounce && flightPattern.get() == FlightPattern.Drunk
-                    && drunkSpiralMode.get() == DrunkSpiralMode.Hexagon)
-        .build()
-    );
-
-    private final Setting<Integer> drunkTriangleSideLength = sgDrunk.add(new IntSetting.Builder()
-        .name("drunk-triangle-side-length")
-        .description("Side length (chunks) of each triangle edge when spiral-mode is Triangle.")
-        .defaultValue(6).min(1).sliderRange(1, 32)
-        .visible(() -> flightMode.get() != FlightMode.Ebounce && flightPattern.get() == FlightPattern.Drunk
-                    && drunkSpiralMode.get() == DrunkSpiralMode.Triangle)
-        .build()
-    );
-
-    private final Setting<Integer> drunkTriangleExpansion = sgDrunk.add(new IntSetting.Builder()
-        .name("drunk-triangle-expansion")
-        .description("Chunks the triangle side length grows per full rotation.")
-        .defaultValue(3).min(1).sliderRange(1, 16)
-        .visible(() -> flightMode.get() != FlightMode.Ebounce && flightPattern.get() == FlightPattern.Drunk
-                    && drunkSpiralMode.get() == DrunkSpiralMode.Triangle)
         .build()
     );
 
@@ -814,6 +703,7 @@ public class RocketPilot extends Module {
     );
 
     public  long    lastRocketTime           = 0;
+    private float avoidanceTurn;
     private boolean needsTakeoffRocket       = false;
     private ElytraTakeoffSequence takeoffSequence;
     private boolean takeoffManualJump;
@@ -826,7 +716,6 @@ public class RocketPilot extends Module {
     private boolean pitch40Rocketing         = false;
     private long    pitch40BelowMinStartTime = -1;
     private long    lastLagbackTime          = 0;
-    private boolean bounceClimbing           = true;
 
     private float   targetPitch              = 0;
     private int     drunkTimer               = 0;
@@ -841,16 +730,10 @@ public class RocketPilot extends Module {
     private int     gridStep            = 1;
     private int     gridStepsInLeg      = 0;
     private int     gridDirection       = 0;
-    private float   zigzagCurrentYaw    = 0;
-    private boolean zigzagTurnRight     = true;
-    private boolean zigzagFirstLeg      = true;
     private double  circleAngle         = 0;
     private int     sweepStep           = 0;
     private double  currentSweepFactor  = 1.0;
     private float   sweepInitialYaw     = 0;
-    private int     figureEightWaypoint = 0;
-    private int     polygonSide         = 0;
-    private int     polygonRotation     = 0;
 
     private Vec3d  drunkSpiralOrigin    = null;
     private Vec3d  drunkSpiralTarget    = null;
@@ -858,8 +741,6 @@ public class RocketPilot extends Module {
     private int    drunkGridStepsInLeg  = 0;
     private int    drunkGridDirection   = 0;
     private double drunkCircleAngle     = 0;
-    private int    drunkPolygonSide     = 0;
-    private int    drunkPolygonRotation = 0;
 
     public RocketPilot() {
         super(Tim.CATEGORY, "rocket-pilot",
@@ -916,14 +797,19 @@ public class RocketPilot extends Module {
     }
 
     private AreaScout scout;
+    private ScoutQueue scoutQueue;
     private ScoutConditions conditions;
     private XaeroScoutMap scoutMap;
     private Object scoutWorld;
     private int scoutTicks;
     private int waitingTicks;
-    private boolean waypointWarning;
-    private XaeroMinimapWaypoints.Handle scoutMarker;
-    public record ScoutOverlay(Object dimension, AreaScout.Area area, AreaScout.Target target, boolean showOutline, int outlineColor) {}
+    private final FlightMarkers markers = new FlightMarkers(this::warning);
+    private volatile FlightMarkers.Marker manualHighlight;
+    private volatile World markerWorld;
+    private boolean mapFlight;
+    private MapApproach approach;
+    public record ScoutOverlay(Object dimension, ScoutQueue queue, AreaScout.Target target, boolean showOutline,
+                               int outlineColor, boolean showQueue, boolean colorQueue) {}
     private volatile ScoutOverlay scoutOverlay;
 
     public ScoutOverlay scoutOverlay() { return scoutOverlay; }
@@ -943,7 +829,8 @@ public class RocketPilot extends Module {
             : paceScout.get() && conditions.delayed() ? "loading terrain"
             : frontier.get() ? "frontier " + conditions.radius() + "ch" : "scouting";
         long tenths = scout.mapped() * 1000L / AreaScout.TOTAL;
-        return "Area Scout: " + state + " " + tenths / 10 + "." + tenths % 10 + "%" + (scout.indexed() ? "" : "+")
+        return "Area Scout: area " + (scoutQueue.index() + 1) + "/" + scoutQueue.areas().size()
+            + " (" + scoutQueue.remaining() + " left) " + state + " " + tenths / 10 + "." + tenths % 10 + "%" + (scout.indexed() ? "" : "+")
             + " / " + scoutGoal.get() + "%";
     }
 
@@ -954,7 +841,8 @@ public class RocketPilot extends Module {
             warning("Create an area or start scouting first.");
             return;
         }
-        scoutOverlay = new ScoutOverlay(overlay.dimension(), overlay.area(), overlay.target(), !overlay.showOutline(), outlineColor());
+        scoutOverlay = new ScoutOverlay(overlay.dimension(), overlay.queue(), overlay.target(), !overlay.showOutline(),
+            outlineColor(), showScoutQueue.get(), colorScoutQueue.get());
         info(overlay.showOutline() ? "Scout outline hidden." : "Scout outline restored.");
     }
 
@@ -962,6 +850,34 @@ public class RocketPilot extends Module {
         if (mc.currentScreen == null && scout != null && !paused) {
             scout.skip(scoutTicks);
             updateScoutMarker(null);
+        }
+    }
+
+    private void skipScoutArea() {
+        if (mc.currentScreen == null && scout != null) advanceScout(true);
+    }
+
+    private void clearScoutQueue() {
+        if (mc.currentScreen != null || scoutQueue == null || scoutMap == null) return;
+        if (scoutQueue.remaining() == 0) {
+            info("There are no queued scout areas.");
+            return;
+        }
+        try {
+            if (mc.world != scoutWorld || !scoutMap.sameMap(XaeroScoutMap.current(mc.world, mc.world.getRegistryKey())))
+                throw new IllegalStateException("Xaero map changed.");
+            ScoutQueue cleared = scoutQueue.clear();
+            scoutMap.save(cleared);
+            scoutQueue = cleared;
+            ScoutOverlay overlay = scoutOverlay;
+            scoutOverlay = new ScoutOverlay(overlay.dimension(), cleared, overlay.target(), overlay.showOutline(),
+                outlineColor(), showScoutQueue.get(), colorScoutQueue.get());
+            info("Queued scout areas cleared.");
+        } catch (java.io.IOException ex) {
+            error("Could not save the cleared scout queue: %s", ex.getMessage());
+        } catch (IllegalStateException | LinkageError ex) {
+            stopScout();
+            error("Area Scout stopped. The Xaero map or layer changed or became unavailable.");
         }
     }
 
@@ -1020,7 +936,8 @@ public class RocketPilot extends Module {
             if (create) {
                 boolean activate = !isActive();
                 var area = new AreaScout.Area((int) Math.floor(mc.player.getX()), (int) Math.floor(mc.player.getZ()));
-                map.save(area);
+                var queue = ScoutQueue.create(area, scoutQueueCount.get(), scoutQueueDirection.get());
+                map.save(queue);
                 selectScoutPattern();
                 stopScout();
                 if (activate) {
@@ -1028,51 +945,150 @@ public class RocketPilot extends Module {
                     if (!isActive()) return;
                 }
                 scoutWorld = mc.world;
-                scoutOverlay = new ScoutOverlay(mc.world.getRegistryKey(), area, null, true, outlineColor());
-                info("Scout area saved. Use Start/Stop Scout to begin.");
+                scoutMap = map;
+                scoutQueue = queue;
+                scoutOverlay = new ScoutOverlay(mc.world.getRegistryKey(), queue, null, true, outlineColor(),
+                    showScoutQueue.get(), colorScoutQueue.get());
+                info("Scout area and %d queued areas saved. Use Start/Stop Scout to begin.", queue.remaining());
                 if (!needsTakeoffRocket) startInitialTakeoff();
                 return;
             }
-            var area = map.load();
-            selectScoutPattern();
-            scout = new AreaScout(area);
-            conditions = new ScoutConditions();
-            scoutWorld = mc.world;
-            scoutMap = map;
-            scoutOverlay = new ScoutOverlay(mc.world.getRegistryKey(), area, null, scoutOverlay == null || scoutOverlay.showOutline(), outlineColor());
-            scoutTicks = waitingTicks = 0;
-            paused = waypointWarning = false;
-            takeoffTimer = TAKEOFF_GRACE_TICKS;
-            info("Area Scout started.");
+            startScout(map, map.load());
         } catch (java.io.IOException ex) {
-            error(create ? "Could not save the scout area." : "Could not load the scout area. Use Create Area first.");
+            error("Could not %s scout area: %s", create ? "save" : "load", ex.getMessage());
+        } catch (IllegalArgumentException ex) {
+            error("Could not create scout queue: %s", ex.getMessage());
         } catch (IllegalStateException | LinkageError ex) {
             error("Area Scout cannot access Xaero's World Map. Check that the current dimension is loaded.");
         }
     }
 
+    private void startScout(XaeroScoutMap map, ScoutQueue queue) {
+        selectScoutPattern();
+        scoutQueue = queue;
+        scout = new AreaScout(queue.current());
+        conditions = new ScoutConditions();
+        scoutWorld = mc.world;
+        scoutMap = map;
+        scoutOverlay = new ScoutOverlay(mc.world.getRegistryKey(), queue, null,
+            scoutOverlay == null || scoutOverlay.showOutline(), outlineColor(), showScoutQueue.get(), colorScoutQueue.get());
+        scoutTicks = waitingTicks = 0;
+        paused = false;
+        takeoffTimer = TAKEOFF_GRACE_TICKS;
+        info("Area Scout started.");
+    }
+
     private void updateScoutMarker(AreaScout.Target target) {
         ScoutOverlay overlay = scoutOverlay;
         if (overlay == null || java.util.Objects.equals(overlay.target(), target)) return;
-        scoutOverlay = new ScoutOverlay(overlay.dimension(), overlay.area(), target, overlay.showOutline(), outlineColor());
-        try {
-            if (scoutMarker != null) {
-                XaeroMinimapWaypoints.removeChecked(scoutMarker);
-                scoutMarker = null;
-            }
-            if (target != null && !waypointWarning) {
-                scoutMarker = XaeroMinimapWaypoints.addTemporaryChecked(target.blockX(), 0, target.blockZ(),
-                    "Scout Target", "S", "YELLOW", false);
-            }
-        } catch (ReflectiveOperationException | IllegalStateException | IllegalArgumentException ex) {
-            if (!waypointWarning) warning("Xaero minimap waypoint unavailable.");
-            waypointWarning = true;
+        scoutOverlay = new ScoutOverlay(overlay.dimension(), overlay.queue(), target, overlay.showOutline(), outlineColor(),
+            showScoutQueue.get(), colorScoutQueue.get());
+        markers.scout(target);
+    }
+
+    public boolean canStartMapFlight() {
+        return showMapOptions.get() && viewingFlightDimension();
+    }
+
+    private boolean viewingFlightDimension() {
+        return mc.player != null && mc.world != null && !World.NETHER.equals(mc.world.getRegistryKey())
+            && net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("xaeroworldmap")
+            && XaeroScoutMap.viewing(mc.world, mc.world.getRegistryKey());
+    }
+
+    private boolean showFlightMarker() {
+        return isActive() && flightMode.get() != FlightMode.Ebounce && viewingFlightDimension();
+    }
+
+    public void startMapFlight(FlightPattern pattern, int x, int z) {
+        if (!canStartMapFlight()) {
+            warning("Open your current dimension's map outside the Nether.");
+            return;
         }
+        if (!canStartFlight()) return;
+        MapApproach route = MapApproach.start(x, z, pattern, lastGridWasCircle.get());
+        mc.setScreen(null);
+        if (flightMode.get() == FlightMode.Ebounce) flightMode.set(FlightMode.Normal);
+        if (flightPattern.get() == FlightPattern.Manual) {
+            resetPatternState();
+            resetDrunkSpiralState();
+        } else flightPattern.set(FlightPattern.Manual);
+        if (!isActive()) toggle();
+        else if (!needsTakeoffRocket) startInitialTakeoff();
+        if (!isActive()) return;
+        mapFlight = true;
+        markerWorld = mc.world;
+        approach = route;
+        markers.approach(route);
+        if (pattern == FlightPattern.Manual) manualHighlight = markers.target();
+        markers.sync(true);
+        info(route.departureMessage(mc.player.getX(), mc.player.getZ()));
+    }
+
+    private void handleMapApproach(MapApproach route) {
+        if (!route.reached(mc.player.getX(), mc.player.getZ(), waypointReachRadius.get())) {
+            steerTo(route.x(), route.z());
+            return;
+        }
+
+        clearFlightMarkers();
+        if (route.destination() == FlightPattern.Manual) {
+            info("Target reached. You have steering control.");
+            return;
+        }
+        if (route.destination() == FlightPattern.AreaScout) {
+            if (!canStartFlight()) return;
+            try {
+                var map = XaeroScoutMap.current(mc.world, mc.world.getRegistryKey());
+                var area = new AreaScout.Area(route.x(), route.z());
+                startScout(map, ScoutQueue.create(area, 0, scoutQueueDirection.get()));
+            } catch (IllegalStateException | LinkageError ex) {
+                error("Target reached, but Xaero's map is unavailable. Remaining in Manual.");
+                return;
+            }
+        } else {
+            flightPattern.set(route.destination());
+            if (route.destination() == FlightPattern.Drunk) drunkTimer = currentDrunkDuration = 0;
+            else origin = new Vec3d(route.x(), mc.player.getY(), route.z());
+            info("Target reached. Starting %s.", route.destination());
+        }
+        mapFlight = true;
+    }
+
+    public FlightMarkers.Marker manualHighlight(net.minecraft.registry.RegistryKey<World> dimension) {
+        World world = markerWorld;
+        return world != null && dimension.equals(world.getRegistryKey()) ? manualHighlight : null;
+    }
+
+    private void clearFlightMarkers() {
+        approach = null;
+        if (mapFlight) {
+            currentTarget = origin = null;
+            mapFlight = false;
+        }
+        manualHighlight = null;
+        markers.clear();
+    }
+
+    @EventHandler
+    private void onMarkerTick(TickEvent.Post event) {
+        if (flightPattern.get() == FlightPattern.Grid && currentTarget != null && markers.target() == null)
+            markers.grid(currentTarget.x, currentTarget.z);
+        boolean visible = !paused && markers.target() != null && showFlightMarker();
+        manualHighlight = visible && approach != null && approach.destination() == FlightPattern.Manual ? markers.target() : null;
+        markers.sync(visible);
+    }
+
+    @EventHandler
+    private void onMarkerLeave(GameLeftEvent event) {
+        clearFlightMarkers();
+        markerWorld = null;
     }
 
     private void stopScout() {
         updateScoutMarker(null);
         scoutOverlay = null;
+        scoutQueue = null;
         scoutWorld = null;
         scoutMap = null;
         if (scout == null) return;
@@ -1090,6 +1106,38 @@ public class RocketPilot extends Module {
         takeoffWorld = null;
     }
 
+    private void advanceScout(boolean skipped) {
+        try {
+            if (mc.world != scoutWorld || !scoutMap.sameMap(XaeroScoutMap.current(mc.world, mc.world.getRegistryKey())))
+                throw new IllegalStateException("Xaero map changed.");
+            ScoutQueue next = scoutQueue.advance();
+            if (next == null) {
+                stopScout();
+                flightPattern.set(FlightPattern.Manual);
+                info(skipped ? "Last scout area skipped. Returned to Manual flight." : "Scout queue finished. Returned to Manual flight.");
+                return;
+            }
+            scoutMap.save(next);
+            updateScoutMarker(null);
+            ScoutOverlay overlay = scoutOverlay;
+            scoutQueue = next;
+            scout = new AreaScout(next.current());
+            conditions = new ScoutConditions();
+            waitingTicks = 0;
+            scoutOverlay = new ScoutOverlay(overlay.dimension(), next, null, overlay.showOutline(), outlineColor(),
+                showScoutQueue.get(), colorScoutQueue.get());
+            if (skipped || notifyScoutArea.get())
+                info("Scout area %d %s. Starting area %d of %d.", next.index(), skipped ? "skipped" : "complete",
+                    next.index() + 1, next.areas().size());
+        } catch (java.io.IOException ex) {
+            stopScout();
+            error("Area Scout stopped because queue progress could not be saved: %s", ex.getMessage());
+        } catch (IllegalStateException | LinkageError ex) {
+            stopScout();
+            error("Area Scout stopped. The Xaero map or layer changed or became unavailable.");
+        }
+    }
+
     private boolean tickScout() {
         if (scout == null || paused) return false;
         if (scoutTicks++ % 5 == 0) {
@@ -1103,9 +1151,7 @@ public class RocketPilot extends Module {
                 scout.update(scoutMap, mc.player.getX(), mc.player.getZ(), mc.player.getYaw(), scoutTicks,
                     frontier.get() ? conditions.radius() : 0);
                 if (scout.goalReached(scoutGoal.get())) {
-                    stopScout();
-                    flightPattern.set(FlightPattern.Manual);
-                    info("Finished scouting, changing to manual scout.");
+                    advanceScout(false);
                     return false;
                 }
                 boolean wasDelayed = conditions.delayed();
@@ -1135,7 +1181,7 @@ public class RocketPilot extends Module {
     }
 
     public enum Discovery {
-        Minecarts, ItemFrame, Sign;
+        Minecarts, ItemFrame, Sign, Landmark;
 
         public void report() {
             RocketPilot pilot = Modules.get().get(RocketPilot.class);
@@ -1148,6 +1194,7 @@ public class RocketPilot extends Module {
         boolean enabled = switch (discovery) {
             case Minecarts, ItemFrame -> pauseRaidar.get();
             case Sign -> pauseSign.get();
+            case Landmark -> true;
         };
         if (!enabled) return;
         setPatternPaused(true);
@@ -1155,6 +1202,7 @@ public class RocketPilot extends Module {
             case Minecarts -> "Raidar detected stacked minecarts";
             case ItemFrame -> "Raidar detected a tracked item frame";
             case Sign -> "Sign Scanner found a sign";
+            case Landmark -> "LA found a landmark";
         });
     }
 
@@ -1197,6 +1245,7 @@ public class RocketPilot extends Module {
     }
 
     private void resetPatternState() {
+        clearFlightMarkers();
         stopScout();
         paused              = false;
         origin              = null;
@@ -1204,17 +1253,11 @@ public class RocketPilot extends Module {
         gridStep            = 1;
         gridStepsInLeg      = 0;
         gridDirection       = 0;
-        zigzagCurrentYaw    = 0;
-        zigzagTurnRight     = true;
-        zigzagFirstLeg      = true;
         circleAngle         = 0;
         sweepStep           = 0;
         currentSweepFactor  = 1.0;
         sweepInitialYaw     = 0;
         drunkVisitedChunks.clear();
-        figureEightWaypoint = 0;
-        polygonSide         = 0;
-        polygonRotation     = 0;
     }
 
     private void resetDrunkSpiralState() {
@@ -1224,13 +1267,12 @@ public class RocketPilot extends Module {
         drunkGridStepsInLeg  = 0;
         drunkGridDirection   = 0;
         drunkCircleAngle     = 0;
-        drunkPolygonSide     = 0;
-        drunkPolygonRotation = 0;
     }
 
     @Override
     public void onActivate() {
         lastRocketTime           = 0;
+        avoidanceTurn = 0;
         needsTakeoffRocket       = false;
         takeoffSequence          = null;
         takeoffSneakReleasePending = false;
@@ -1242,7 +1284,6 @@ public class RocketPilot extends Module {
         pitch40Climbing          = false;
         pitch40Rocketing         = false;
         pitch40BelowMinStartTime = -1;
-        bounceClimbing           = true;
         lastLagbackTime          = 0;
         takeoffTimer             = 0;
 
@@ -1257,6 +1298,7 @@ public class RocketPilot extends Module {
             return;
         }
 
+        totemPops = mc.player.getStatHandler().getStat(Stats.USED, Items.TOTEM_OF_UNDYING);
         if (flightMode.get() == FlightMode.Ebounce) {
             ebounceFace();
             ebounceCenter();
@@ -1272,7 +1314,6 @@ public class RocketPilot extends Module {
             resetDrunkSpiralState();
         }
 
-        totemPops      = mc.player.getStatHandler().getStat(Stats.USED, Items.TOTEM_OF_UNDYING);
         targetPitch    = mc.player.getPitch();
         targetDrunkYaw = mc.player.getYaw();
 
@@ -1304,6 +1345,8 @@ public class RocketPilot extends Module {
 
     @Override
     public void onDeactivate() {
+        clearFlightMarkers();
+        markerWorld = null;
         stopScout();
         needsTakeoffRocket = false;
         takeoffSequence = null;
@@ -1322,6 +1365,15 @@ public class RocketPilot extends Module {
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
+        if (markerWorld != mc.world) {
+            if (mapFlight) {
+                info("Map flight stopped because the world changed.");
+                toggle();
+                return;
+            }
+            clearFlightMarkers();
+            markerWorld = mc.world;
+        }
         if (isScoutMode() && blockNetherScout()) return;
         boolean missingSafety = missingEndSafety();
         if (missingSafety && !endSafetyWarned) {
@@ -1333,8 +1385,10 @@ public class RocketPilot extends Module {
             warning("Area Scout stopped because the world or mode changed.");
         }
         ScoutOverlay overlay = scoutOverlay;
-        if (overlay != null && overlay.outlineColor() != outlineColor()) {
-            scoutOverlay = new ScoutOverlay(overlay.dimension(), overlay.area(), overlay.target(), overlay.showOutline(), outlineColor());
+        if (overlay != null && (overlay.outlineColor() != outlineColor()
+            || overlay.showQueue() != showScoutQueue.get() || overlay.colorQueue() != colorScoutQueue.get())) {
+            scoutOverlay = new ScoutOverlay(overlay.dimension(), overlay.queue(), overlay.target(), overlay.showOutline(),
+                outlineColor(), showScoutQueue.get(), colorScoutQueue.get());
         }
         if (mc.player == null || mc.world == null || (takeoffPlayer != null
             && (mc.player != takeoffPlayer || mc.world != takeoffWorld))) {
@@ -1414,11 +1468,12 @@ public class RocketPilot extends Module {
 
 
         boolean wantsToFly = !useTargetY.get() || mc.player.getY() < targetY.get();
-        if (flightMode.get() == FlightMode.Pitch40 || flightMode.get() == FlightMode.AltitudeBounce) {
+        if (flightMode.get() == FlightMode.Pitch40) {
             wantsToFly = true;
         }
 
-        if (hasElytra && !ignoreElytra.get() && isNearGround() && !mc.player.isGliding() && wantsToFly && autoTakeoff.get() && countFireworks() > 0 && !needsTakeoffRocket) {
+        if (!needsTakeoffRocket && !mc.player.isGliding() && hasElytra && !ignoreElytra.get()
+            && wantsToFly && autoTakeoff.get() && isNearGround() && countFireworks() > 0) {
             beginTakeoff("Re-launching!");
             if (!isActive()) return;
         }
@@ -1442,41 +1497,41 @@ public class RocketPilot extends Module {
             handleElytraHealth();
         }
 
-        Float desiredPitch  = null;
-        boolean safetyOverride = false;
-
-        if (desiredPitch == null && collisionAvoidance.get()) {
-            desiredPitch = handleCollisionAvoidance();
-            if (desiredPitch != null) safetyOverride = true;
+        Float recoveryPitch = collisionAvoidance.get() ? handleCollisionAvoidance() : null;
+        if (recoveryPitch != null) {
+            applyPitch(recoveryPitch);
+            if (mc.player.getPitch() < 0 && mc.player.getVelocity().y < 0.2) tryBoost(COLLISION_ROCKET_COOLDOWN);
+            return;
         }
-
-        if (desiredPitch == null) {
-            desiredPitch = switch (flightMode.get()) {
-                case Pitch40        -> handlePitch40Mode();
-                case AltitudeBounce -> handleAltitudeBounceMode();
-                case None           -> useTargetY.get() ? handleNormalMode() : null;
-                default             -> handleNormalMode();
-            };
-        }
-
-        if (!safetyOverride) {
-            FlightPattern currentPattern = flightPattern.get();
-            if (currentPattern == FlightPattern.Drunk) {
-                if (drunkVisitedChunks.size() > 2000) {
-                    Iterator<Long> it = drunkVisitedChunks.iterator();
-                    for (int i = 0; i < 1000 && it.hasNext(); i++) {
-                        it.next();
-                        it.remove();
-                    }
-                }
-                drunkVisitedChunks.add(mc.player.getChunkPos().toLong());
-                handleDrunkMode();
-            } else if (currentPattern != FlightPattern.Manual) {
-                handlePatternYaw();
-            }
-        }
-
+        avoidanceTurn = 0;
+        Float desiredPitch = switch (flightMode.get()) {
+            case Pitch40        -> handlePitch40Mode();
+            case None           -> useTargetY.get() ? handleNormalMode() : null;
+            default             -> handleNormalMode();
+        };
+        handleFlightPattern();
         applyPitch(desiredPitch);
+    }
+
+    private void handleFlightPattern() {
+        if (approach != null) {
+            handleMapApproach(approach);
+            return;
+        }
+        FlightPattern currentPattern = flightPattern.get();
+        if (currentPattern == FlightPattern.Drunk) {
+            if (drunkVisitedChunks.size() > 2000) {
+                Iterator<Long> it = drunkVisitedChunks.iterator();
+                for (int i = 0; i < 1000 && it.hasNext(); i++) {
+                    it.next();
+                    it.remove();
+                }
+            }
+            drunkVisitedChunks.add(mc.player.getChunkPos().toLong());
+            handleDrunkMode();
+        } else if (currentPattern != FlightPattern.Manual) {
+            handlePatternYaw();
+        }
     }
 
     @EventHandler
@@ -1781,7 +1836,7 @@ public class RocketPilot extends Module {
     }
 
     private void handleElytraHealth() {
-        if (getDurabilityPercent() <= ELYTRA_LOW_PERCENT) {
+        if (getDurabilityPercent() <= ELYTRA_LOW_PERCENT && inventoryTransferAllowed()) {
             Integer newDura = swapToFreshElytra();
             if (newDura != null) {
                 info("Auto-swapped elytra (durability was low).");
@@ -1792,8 +1847,6 @@ public class RocketPilot extends Module {
     }
 
     private Float handleCollisionAvoidance() {
-        if ((!mc.player.isGliding() && !ignoreElytra.get()) || mc.player.getPitch() >= 30) return null;
-
         Vec3d camPos   = mc.player.getCameraPosVec(1.0f);
         Vec3d velocity = mc.player.getVelocity();
         if (velocity.lengthSquared() < 0.01) return null;
@@ -1813,10 +1866,6 @@ public class RocketPilot extends Module {
         }
         if (!obstacleDetected) return null;
 
-        if (isPatternMode()) {
-            currentTarget = null;
-        }
-
         Vec3d leftDir  = fwd.rotateY(1.5f);
         Vec3d rightDir = fwd.rotateY(-1.5f);
         double checkDist = avoidanceDistance.get() * 1.5;
@@ -1831,41 +1880,29 @@ public class RocketPilot extends Module {
             RaycastContext.ShapeType.COLLIDER, RaycastContext.FluidHandling.NONE, mc.player
         )).getType() == HitResult.Type.MISS;
 
-        float yawSpeed = 5.0f;
-        if (limitRotationSpeed.get()) yawSpeed = Math.min(yawSpeed, maxRotationPerTick.get().floatValue());
-
-        if (leftClear && !rightClear) {
-            mc.player.setYaw(mc.player.getYaw() + yawSpeed);
-        } else if (rightClear && !leftClear) {
-            mc.player.setYaw(mc.player.getYaw() - yawSpeed);
-        } else if (leftClear) {
-            if (mc.player.age % 2 == 0) mc.player.setYaw(mc.player.getYaw() + yawSpeed);
-            else mc.player.setYaw(mc.player.getYaw() - yawSpeed);
-        }
+        float limit = limitRotationSpeed.get() ? maxRotationPerTick.get().floatValue() : Float.POSITIVE_INFINITY;
+        avoidanceTurn = RocketFlightControl.avoidanceTurn(leftClear, rightClear, avoidanceTurn, limit);
+        mc.player.setYaw(mc.player.getYaw() + avoidanceTurn);
 
         float currentPitch = mc.player.getPitch();
         double speed       = mc.player.getVelocity().horizontalLength();
         float pullUpStr    = (float) MathHelper.clamp(speed * 20, 20, 60);
 
-        if (shouldFireRocket() && countFireworks() > 0 && mc.player.getVelocity().y < 0.2) {
-            long now = System.currentTimeMillis();
-            if (now - lastRocketTime >= COLLISION_ROCKET_COOLDOWN) {
-                fireRocket();
-                lastRocketTime = now;
-            }
-        }
         return MathHelper.lerp(0.3f, currentPitch, -pullUpStr);
+    }
+
+    private void tryBoost(long delay) {
+        lastRocketTime = RocketFlightControl.boost(lastRocketTime, System.currentTimeMillis(), delay,
+            () -> shouldFireRocket() && fireRocket());
+    }
+
+    private void tryCruiseBoost() {
+        if (mc.player.getVelocity().y < 0.5) tryBoost(cruiseRocketDelay());
     }
 
     private Float handleNormalMode() {
         if (!useTargetY.get()) {
-            long now = System.currentTimeMillis();
-            if (now - lastRocketTime >= cruiseRocketDelay()
-                    && mc.player.getVelocity().y < 0.5
-                    && shouldFireRocket() && countFireworks() > 0) {
-                fireRocket();
-                lastRocketTime = now;
-            }
+            tryCruiseBoost();
             return null;
         }
 
@@ -1877,15 +1914,7 @@ public class RocketPilot extends Module {
         if      (diff > tolerance) ascentMode = true;
         else if (diff <= 0)        ascentMode = false;
 
-        if (ascentMode) {
-            long now = System.currentTimeMillis();
-            if (now - lastRocketTime >= cruiseRocketDelay()
-                    && mc.player.getVelocity().y < 0.5
-                    && shouldFireRocket() && countFireworks() > 0) {
-                fireRocket();
-                lastRocketTime = now;
-            }
-        }
+        if (ascentMode) tryCruiseBoost();
 
         float calculatedPitch;
         if (Math.abs(diff) < 0.5) {
@@ -1922,37 +1951,8 @@ public class RocketPilot extends Module {
             ? MathHelper.lerp(smooth, mc.player.getPitch(), -40f)
             : MathHelper.lerp(smooth, mc.player.getPitch(),  40f);
 
-        if (pitch40Rocketing) {
-            long now = System.currentTimeMillis();
-            if (now - lastRocketTime >= cruiseRocketDelay() && shouldFireRocket() && countFireworks() > 0) {
-                fireRocket();
-                lastRocketTime = now;
-            }
-        }
+        if (pitch40Rocketing) tryBoost(cruiseRocketDelay());
         return pitch;
-    }
-
-    private Float handleAltitudeBounceMode() {
-        double currentY = mc.player.getY();
-        double peakY    = bouncePeakY.get();
-        double floorY   = bounceFloorY.get();
-        float  smooth   = bouncePitchSmoothing.get().floatValue();
-
-        if (bounceClimbing && currentY >= peakY)  bounceClimbing = false;
-        if (!bounceClimbing && currentY <= floorY) bounceClimbing = true;
-
-        if (bounceClimbing) {
-            long now = System.currentTimeMillis();
-            if (now - lastRocketTime >= cruiseRocketDelay()
-                    && mc.player.getVelocity().y < 0.5
-                    && shouldFireRocket() && countFireworks() > 0) {
-                fireRocket();
-                lastRocketTime = now;
-            }
-            return MathHelper.lerp(smooth, mc.player.getPitch(), bounceClimbPitch.get().floatValue());
-        } else {
-            return MathHelper.lerp(smooth, mc.player.getPitch(), bounceGlidePitch.get().floatValue());
-        }
     }
 
     private void handlePatternYaw() {
@@ -2024,42 +2024,6 @@ public class RocketPilot extends Module {
                 nextZ = currentTarget.z + offset.z;
                 gridStepsInLeg++;
             }
-        } else if (currentPattern == FlightPattern.ZigZag) {
-            double legLength = zigzagLegLength.get() * 16.0;
-            if (currentTarget == null) {
-                zigzagCurrentYaw = mc.player.getYaw();
-                zigzagTurnRight  = true;
-                zigzagFirstLeg   = true;
-            }
-            if (zigzagFirstLeg) {
-                zigzagFirstLeg = false;
-            } else {
-                double turnAmount = zigzagAngle.get() * 2.0;
-                zigzagCurrentYaw = MathHelper.wrapDegrees(
-                    zigzagCurrentYaw + (float)(zigzagTurnRight ? turnAmount : -turnAmount)
-                );
-                zigzagTurnRight = !zigzagTurnRight;
-            }
-            double radYaw    = Math.toRadians(zigzagCurrentYaw);
-            Vec3d startPoint = (currentTarget != null) ? currentTarget : origin;
-            nextX = startPoint.x + (-Math.sin(radYaw) * legLength);
-            nextZ = startPoint.z + ( Math.cos(radYaw) * legLength);
-        } else if (currentPattern == FlightPattern.FigureEight) {
-            double r = figureEightRadius.get() * 16.0;
-            double x_off, z_off;
-            switch (figureEightWaypoint) {
-                case 0: x_off =  r; z_off =  r;    break;
-                case 1: x_off =  0; z_off =  2*r;  break;
-                case 2: x_off = -r; z_off =  r;    break;
-                case 3: x_off =  0; z_off =  0;    break;
-                case 4: x_off = -r; z_off = -r;    break;
-                case 5: x_off =  0; z_off = -2*r;  break;
-                case 6: x_off =  r; z_off = -r;    break;
-                default: x_off = 0; z_off =  0;    break;
-            }
-            nextX = origin.x + x_off;
-            nextZ = origin.z + z_off;
-            figureEightWaypoint = (figureEightWaypoint + 1) % 8;
         } else if (currentPattern == FlightPattern.Circle) {
             double angleStep       = 2.0 * Math.PI / circleSegments.get();
             double expansionBlocks = circleExpansion.get() * 16.0;
@@ -2068,28 +2032,6 @@ public class RocketPilot extends Module {
             nextX = origin.x + radius * Math.cos(circleAngle);
             nextZ = origin.z + radius * Math.sin(circleAngle);
             circleAngle += angleStep;
-        } else if (currentPattern == FlightPattern.Hexagon || currentPattern == FlightPattern.Triangle) {
-            int    sides      = currentPattern == FlightPattern.Hexagon ? 6 : 3;
-            double extAngle   = 2.0 * Math.PI / sides;
-            int    baseSide   = currentPattern == FlightPattern.Hexagon
-                                ? hexagonSideLength.get() : triangleSideLength.get();
-            int    expansion  = currentPattern == FlightPattern.Hexagon
-                                ? hexagonExpansion.get() : triangleExpansion.get();
-
-            int    totalSteps  = polygonRotation * sides + polygonSide;
-            double growPerSide = (expansion * 16.0) / sides;
-            double sideLen     = (baseSide * 16.0) + totalSteps * growPerSide;
-
-            double heading = polygonSide * extAngle;
-            Vec3d start    = (currentTarget != null) ? currentTarget : origin;
-            nextX = start.x + Math.cos(heading) * sideLen;
-            nextZ = start.z + Math.sin(heading) * sideLen;
-
-            polygonSide++;
-            if (polygonSide >= sides) {
-                polygonSide = 0;
-                polygonRotation++;
-            }
         } else if (currentPattern == FlightPattern.Sweep) {
             if (currentTarget == null) {
                 sweepInitialYaw = mc.player.getYaw();
@@ -2126,6 +2068,8 @@ public class RocketPilot extends Module {
         }
 
         currentTarget = new Vec3d(nextX, targetYValue, nextZ);
+        if (currentPattern == FlightPattern.Grid || (mapFlight && currentPattern == FlightPattern.Circle))
+            markers.grid(nextX, nextZ);
     }
 
     private Vec3d getGridDirectionOffset(int dir, int dist) {
@@ -2198,6 +2142,7 @@ public class RocketPilot extends Module {
                 }
             }
 
+            markers.drunk(mc.player.getX(), mc.player.getZ(), targetDrunkYaw);
             drunkTimer           = 0;
             currentDrunkDuration = drunkInterval.get() + (int)(Math.random() * 10);
         }
@@ -2234,6 +2179,7 @@ public class RocketPilot extends Module {
             float noise   = (float)((Math.random() - 0.5) * 2.0 * drunkSpiralNoise.get());
             targetDrunkYaw = MathHelper.wrapDegrees(baseYaw + noise);
 
+            markers.drunk(mc.player.getX(), mc.player.getZ(), targetDrunkYaw);
             drunkTimer           = 0;
             currentDrunkDuration = drunkInterval.get() + (int)(Math.random() * 10);
         }
@@ -2274,28 +2220,6 @@ public class RocketPilot extends Module {
                 nextX = drunkSpiralTarget.x + off.x;
                 nextZ = drunkSpiralTarget.z + off.z;
                 drunkGridStepsInLeg++;
-            }
-        } else if (drunkSpiralMode.get() == DrunkSpiralMode.Hexagon || drunkSpiralMode.get() == DrunkSpiralMode.Triangle) {
-            int    sides      = drunkSpiralMode.get() == DrunkSpiralMode.Hexagon ? 6 : 3;
-            double extAngle   = 2.0 * Math.PI / sides;
-            int    baseSide   = drunkSpiralMode.get() == DrunkSpiralMode.Hexagon
-                                ? drunkHexagonSideLength.get() : drunkTriangleSideLength.get();
-            int    expansion  = drunkSpiralMode.get() == DrunkSpiralMode.Hexagon
-                                ? drunkHexagonExpansion.get() : drunkTriangleExpansion.get();
-
-            int    totalSteps  = drunkPolygonRotation * sides + drunkPolygonSide;
-            double growPerSide = (expansion * 16.0) / sides;
-            double sideLen     = (baseSide * 16.0) + totalSteps * growPerSide;
-
-            double heading = drunkPolygonSide * extAngle;
-            Vec3d start    = (drunkSpiralTarget != null) ? drunkSpiralTarget : drunkSpiralOrigin;
-            nextX = start.x + Math.cos(heading) * sideLen;
-            nextZ = start.z + Math.sin(heading) * sideLen;
-
-            drunkPolygonSide++;
-            if (polygonSide >= sides) {
-                drunkPolygonSide = 0;
-                drunkPolygonRotation++;
             }
         } else {
             double angleStep       = 2.0 * Math.PI / drunkCircleSegments.get();

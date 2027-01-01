@@ -480,6 +480,76 @@ class DungeonActivityTest {
     }
 
     @Test
+    void splitShaftTracesBothDirectionsAndDeduplicatesTheExactCaveSpan() {
+        blocks.put(new Point(1, 1, 2), Cell.CHEST);
+        for (int y = 5; y <= 33; y++) blocks.put(new Point(4, y, 2), Cell.AIR);
+        for (int y = 11; y <= 26; y++) {
+            blocks.put(new Point(3, y, 2), Cell.AIR);
+            blocks.put(new Point(5, y, 2), Cell.AIR);
+        }
+        Room room = inspect();
+        var lower = room.routes().getFirst();
+        Span upperSpan = new Span(4, 27, 2, 4, 33, 2);
+        var upper = new DungeonActivity.Evidence(Kind.DUG, new Point(4, 27, 2), 35, List.of(upperSpan));
+        var splits = new DungeonSplitShafts();
+        splits.trace(lower, this::at, 15, 3, false);
+        assertTrue(splits.gaps.isEmpty());
+        splits.trace(lower, this::at, 16, 3, false);
+        assertEquals(Set.of(lower.shaft(), upperSpan), splits.sections);
+        assertEquals(Set.of(new Span(4, 11, 2, 4, 26, 2)), splits.gaps);
+        splits.clear();
+        splits.trace(upper, this::at, 16, 3, false);
+        assertEquals(Set.of(lower.shaft(), upperSpan), splits.sections);
+        splits.trace(lower, this::at, 16, 3, false);
+        assertEquals(1, splits.gaps.size());
+        assertEquals(35, room.score());
+        assertEquals(1, room.routes().size());
+    }
+
+    @Test
+    void splitShaftFollowsMultipleCavesWithoutOutliningTheOpenSpace() {
+        for (int y = 5; y <= 21; y++) blocks.put(new Point(4, y, 2), Cell.AIR);
+        for (int y : List.of(10, 15)) {
+            blocks.put(new Point(3, y, 2), Cell.AIR);
+            blocks.put(new Point(5, y, 2), Cell.AIR);
+        }
+        var splits = new DungeonSplitShafts();
+        splits.trace(inspect().routes().getFirst(), this::at, 1, 3, false);
+        assertEquals(Set.of(new Span(4, 5, 2, 4, 9, 2), new Span(4, 11, 2, 4, 14, 2),
+            new Span(4, 16, 2, 4, 21, 2)), splits.sections);
+        assertEquals(Set.of(new Span(4, 10, 2, 4, 10, 2), new Span(4, 15, 2, 4, 15, 2)), splits.gaps);
+    }
+
+    @Test
+    void splitShaftRequiresOpenLoadedGapAndEnoughEnclosedBlocksOnTheSameColumn() {
+        for (int y = 5; y <= 17; y++) blocks.put(new Point(4, y, 2), Cell.AIR);
+        for (int y = 11; y <= 14; y++) {
+            blocks.put(new Point(3, y, 2), Cell.AIR);
+            blocks.put(new Point(5, y, 2), Cell.AIR);
+        }
+        var lower = inspect().routes().getFirst();
+        var splits = new DungeonSplitShafts();
+        splits.trace(lower, this::at, 16, 4, true);
+        assertTrue(splits.sections.isEmpty());
+        Point gap = new Point(4, 12, 2);
+        for (Cell blocker : List.of(Cell.SOLID, Cell.UNKNOWN, Cell.LOCAL_EDIT, Cell.FILL, Cell.WATER)) {
+            blocks.put(gap, blocker);
+            splits.trace(lower, this::at, 16, 3, false);
+            assertTrue(splits.gaps.isEmpty(), blocker.name());
+        }
+        splits.trace(lower, this::at, 16, 3, true);
+        assertEquals(1, splits.gaps.size());
+        splits.clear();
+        blocks.put(gap, Cell.AIR);
+        for (int y = 15; y <= 20; y++) {
+            blocks.put(new Point(4, y, 2), Cell.SOLID);
+            blocks.put(new Point(5, y, 2), Cell.AIR);
+        }
+        splits.trace(lower, this::at, 16, 3, true);
+        assertTrue(splits.gaps.isEmpty());
+    }
+
+    @Test
     void tunnelersCanValidateRoutesAboveDungeonDiscoveryYLimit() {
         blocks.put(new Point(1, 1, 2), Cell.CHEST);
         Map<Point, DungeonTunnelers.Type> hits = new HashMap<>();
@@ -499,7 +569,7 @@ class DungeonActivityTest {
     }
 
     @Test
-    void tunnelersDungeonModeReplacesRoutesAndKeepsChestAndThresholdGates() {
+    void tunnelersPreviewsMissingShaftWithoutChangingScoreOrDuplicatingItWhenScanArrives() {
         Point chest = new Point(1, 1, 2);
         blocks.put(chest, Cell.CHEST);
         Map<Point, DungeonTunnelers.Type> hits = new HashMap<>();
@@ -517,14 +587,19 @@ class DungeonActivityTest {
                 p -> false, Function.identity(), 0, 0, 0, 50, k -> true,
                 Sensitivity.Balanced.settings, BOTH, true, source);
         tick.accept(empty);
-        assertTrue(tracker.previews(world).isEmpty());
+        assertEquals(1, tracker.previews(world).size());
+        assertEquals(Kind.DUG, tracker.previews(world).getFirst().kind());
+        assertTrue(tracker.rooms(world).isEmpty());
+        assertTrue(tracker.summary(world, true, true).contains("0/50 pts"));
         tick.accept(detections);
+        assertEquals(1, tracker.previews(world).size());
         assertEquals(35, tracker.previews(world).getFirst().points());
         assertTrue(tracker.rooms(world).isEmpty());
         assertTrue(tracker.summary(world, true, true).contains("dug shaft +35"));
         blocks.put(new Point(3, 8, 2), Cell.LOCAL_EDIT);
         tick.accept(detections);
         assertEquals(8, tracker.previews(world).getFirst().points());
+        assertTrue(tracker.summary(world, true, true).contains("8/50 pts"));
         blocks.remove(chest);
         tick.accept(detections);
         assertTrue(tracker.previews(world).isEmpty());
@@ -532,6 +607,31 @@ class DungeonActivityTest {
         blocks.remove(new Point(3, 8, 2));
         tick.accept(null);
         assertEquals(35, tracker.previews(world).getFirst().points());
+    }
+
+    @Test
+    void missingTunnelRemainsVisualOnlyEvenWhenAnotherClueQualifiesTheRoom() {
+        blocks.put(new Point(2, 1, 2), Cell.CHEST);
+        for (int z = 0; z > -6; z--) {
+            blocks.put(new Point(3, 1, z), Cell.AIR);
+            blocks.put(new Point(3, 2, z), Cell.AIR);
+        }
+        var tracker = new DungeonActivityScan<Integer>();
+        Object world = new Object();
+        var empty = new DungeonTunnelers.Detections(Map.of(), 4, 8, 2);
+        java.util.function.Consumer<Boolean> tick = tunnels ->
+            tracker.tick(world, Set.of(1), c -> true, c -> List.of(inspect()), this::at, p -> true,
+                p -> true, Function.identity(), 0, 0, 0, 50, k -> tunnels || k != Kind.TUNNEL,
+                Sensitivity.Balanced.settings, new Search(Mode.Connected, 0, 0), true, empty);
+        tick.accept(true);
+        assertTrue(tracker.rooms(world).isEmpty());
+        assertEquals(Kind.TUNNEL, tracker.previews(world).getFirst().kind());
+        blocks.put(new Point(6, 1, 2), Cell.TORCH);
+        tick.accept(true);
+        assertEquals(75, tracker.rooms(world).getFirst().score());
+        assertEquals(1, tracker.previews(world).size());
+        tick.accept(false);
+        assertTrue(tracker.previews(world).isEmpty());
     }
 
     @Test

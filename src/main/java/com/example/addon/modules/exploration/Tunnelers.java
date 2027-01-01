@@ -34,6 +34,7 @@ import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.Block;
@@ -180,6 +181,7 @@ public class Tunnelers extends Module {
         final ConcurrentLinkedQueue<ScanResult> pendingResults = new ConcurrentLinkedQueue<>();
         final Set<ChunkPos> inFlight = ConcurrentHashMap.newKeySet();
         final AtomicBoolean mergeScheduled = new AtomicBoolean();
+        boolean mergeNeeded;
         volatile List<MergedBox> renderSnapshot = Collections.emptyList();
     }
 
@@ -253,14 +255,15 @@ public class Tunnelers extends Module {
             return;
         }
 
-        if (flushPendingResults() && mode.get() == Mode.Default) scheduleMerge();
+        session.mergeNeeded |= flushPendingResults();
 
         if (++pruneTimer >= scanDelay.get()) {
             pruneTimer = 0;
-            if (pruneOutOfRange() && mode.get() == Mode.Default) scheduleMerge();
+            session.mergeNeeded |= pruneOutOfRange();
             if (mode.get() == Mode.Dungeon && refreshQueue.isEmpty()) refreshQueue.addAll(scannedChunks);
         }
 
+        if (session.mergeNeeded && !dungeonDrawsRoutes()) scheduleMerge();
         for (int i = 0; i < DRAIN_PER_TICK && !refreshQueue.isEmpty(); i++) scannedChunks.remove(refreshQueue.remove());
         int playerCX = mc.player.getBlockPos().getX() >> 4;
         int playerCZ = mc.player.getBlockPos().getZ() >> 4;
@@ -421,6 +424,7 @@ public class Tunnelers extends Module {
     private void scheduleMerge() {
         ScanSession current = session;
         if (!current.mergeScheduled.compareAndSet(false, true)) return;
+        current.mergeNeeded = false;
 
         snapPX = mc.player.getBlockPos().getX();
         snapPY = mc.player.getBlockPos().getY();
@@ -790,9 +794,13 @@ public class Tunnelers extends Module {
         return true;
     }
 
+    private boolean dungeonDrawsRoutes() {
+        return mode.get() == Mode.Dungeon && Modules.get().get(DungeonAssistant.class).highlightsDungeonRoutes();
+    }
+
     @EventHandler
     private void onRender(Render3DEvent event) {
-        if (mc.player == null || mode.get() == Mode.Dungeon) return;
+        if (mc.player == null || dungeonDrawsRoutes()) return;
 
         if (trackedWorld != mc.world) return;
         List<MergedBox> snapshot = session.renderSnapshot;

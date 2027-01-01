@@ -39,6 +39,7 @@ import com.example.addon.utils.waypearl.WaypearlFollowupPolicy;
 import com.example.addon.utils.waypearl.WaypearlDropRotation;
 import com.example.addon.utils.waypearl.WaypearlInteractionHand;
 import com.example.addon.utils.waypearl.WaypearlLocalMessenger;
+import com.example.addon.utils.waypearl.WaypearlPairing;
 import com.example.addon.utils.waypearl.WaypearlMessengerMessages;
 import com.example.addon.utils.waypearl.WaypearlPathfinder;
 import com.google.gson.Gson;
@@ -303,6 +304,12 @@ public class Waypearl extends MouseAwareModule {
     private final Setting<Boolean> messengerEnabled = sgMessenger.add(new BoolSetting.Builder()
         .name("messenger-enabled").description("Enables the local encrypted messenger.")
         .defaultValue(false).build());
+    private final Setting<Boolean> quickConnect = sgMessenger.add(new BoolSetting.Builder()
+        .name("quick-connect").description("Start the assistant or connect with a saved pairing when both clients opt in.")
+        .defaultValue(false).visible(messengerEnabled::get).onChanged(value -> {
+            quickPaused = false;
+            stopMessenger();
+        }).build());
     private final Setting<Boolean> messengerAutoPull = sgMessenger.add(new BoolSetting.Builder()
         .name("auto-pull").description("Automatically process direct requests from whitelisted players.")
         .defaultValue(true).visible(() -> messengerEnabled.get() && moduleMode.get() == ModuleMode.Assistant).build());
@@ -597,6 +604,10 @@ public class Waypearl extends MouseAwareModule {
     private final Deque<FollowupMessage> followupMessages = new ArrayDeque<>();
     private long lastFollowupMessageMs;
     private final Deque<String> messengerHistory = new ArrayDeque<>();
+    private final java.nio.file.Path messengerCredentials = FabricLoader.getInstance().getConfigDir()
+        .resolve("tim").resolve("waypearl-messenger-credentials.json");
+    private final WaypearlPairing pairing = new WaypearlPairing(messengerCredentials);
+    private boolean quickPaused;
     private WaypearlLocalMessenger messengerTransport;
     private ModuleMode messengerTransportMode;
     private volatile Set<String> messengerAllowed = Set.of();
@@ -619,6 +630,7 @@ public class Waypearl extends MouseAwareModule {
     private int                jumpCooldown = 0;
     
     private final Set<Integer> trackedGlowIds = Collections.synchronizedSet(new HashSet<>());
+    private List<EnderPearlEntity> nearbyPearls = List.of();
 
     private volatile long lastDisconnectMsgMs = 0L;
     private volatile boolean disconnectArmed  = true;
@@ -641,6 +653,7 @@ public class Waypearl extends MouseAwareModule {
 
     @Override
     public void onActivate() {
+        quickPaused = false;
         armedPull = null;
         activePull = null;
         followups.clear();
@@ -670,6 +683,7 @@ public class Waypearl extends MouseAwareModule {
 
     @Override
     public void onDeactivate() {
+        nearbyPearls = List.of();
         activePull = null;
         followups.clear();
         followupMessages.clear();
@@ -702,6 +716,10 @@ public class Waypearl extends MouseAwareModule {
 
     @EventHandler
     private void onGameLeft(GameLeftEvent event) {
+        nearbyPearls = List.of();
+        GlowingRegistry.clear(Waypearl.class);
+        trackedGlowIds.clear();
+        BEAM_POS_CACHE.clear();
         activePull = null;
         followups.clear();
         followupMessages.clear();
@@ -855,6 +873,13 @@ public class Waypearl extends MouseAwareModule {
         });
     }
 
+    public String latestMessengerText() {
+        synchronized (messengerHistory) {
+            String last = messengerHistory.peekLast();
+            return last == null ? "Waypearl: " + messengerStatus : last;
+        }
+    }
+
     public List<String> messengerMessages() {
         synchronized (messengerHistory) {
             return List.copyOf(messengerHistory);
@@ -869,7 +894,39 @@ public class Waypearl extends MouseAwareModule {
     public boolean messengerRequester() { return moduleMode.get() == ModuleMode.Requester; }
 
     public String messengerStatus() { return messengerStatus; }
-    public String messengerFingerprint() { return messengerTransport == null ? "" : messengerTransport.fingerprint(); }
+    public String messengerCatchphrase() { return messengerTransport == null ? "" : messengerTransport.catchphrase(); }
+
+    public void copyCatchphrase() {
+        String phrase = messengerCatchphrase();
+        if (!phrase.isEmpty()) mc.keyboard.setClipboard(phrase);
+        else error("Start the assistant before copying the catchphrase.");
+    }
+
+    public String rememberedPhrase() {
+        try {
+            return pairing.rememberedPhrase(mc.getSession().getUsername());
+        } catch (IOException | IllegalArgumentException e) {
+            error("Cannot load Waypearl pairing: %s", e.getMessage());
+            return "";
+        }
+    }
+
+    public boolean forgetPairing() {
+        disconnectMessenger();
+        try {
+            pairing.forget(mc.getSession().getUsername());
+            messengerStatus = "Saved pairing removed.";
+            return true;
+        } catch (IOException | IllegalArgumentException e) {
+            messengerStatus = "Could not forget pairing: " + e.getMessage();
+            return false;
+        }
+    }
+
+    public void disconnectMessenger() {
+        quickPaused = true;
+        stopMessenger();
+    }
 
     private void refreshMessengerAllowed() {
         Set<String> allowed = new HashSet<>();
@@ -879,8 +936,7 @@ public class Waypearl extends MouseAwareModule {
 
     private WaypearlLocalMessenger createMessenger() {
         final WaypearlLocalMessenger[] holder = new WaypearlLocalMessenger[1];
-        holder[0] = new WaypearlLocalMessenger(FabricLoader.getInstance().getConfigDir()
-            .resolve("tim").resolve("waypearl-messenger-credentials.json"), new WaypearlLocalMessenger.Listener() {
+        holder[0] = new WaypearlLocalMessenger(messengerCredentials, new WaypearlLocalMessenger.Listener() {
             @Override public boolean allowed(String identity) {
                 return messengerAllowed.contains(identity.toLowerCase(Locale.ROOT));
             }
@@ -889,7 +945,7 @@ public class Waypearl extends MouseAwareModule {
                     if (message.startsWith("Failed to close")) warning("%s", message);
                     if (messengerTransport != holder[0]) return;
                     messengerStatus = message;
-                    if (message.startsWith("Host error:") || message.startsWith("Connection error:")
+                    if (message.startsWith("Could not save pairing:") || message.startsWith("Host error:") || message.startsWith("Connection error:")
                         || message.startsWith("Send error:") || message.startsWith("Requester authentication failed")) {
                         warning("%s", message);
                     }
@@ -918,10 +974,15 @@ public class Waypearl extends MouseAwareModule {
         messengerTransport = createMessenger();
         messengerTransportMode = moduleMode.get();
         messengerStatus = "Starting local listener...";
-        messengerTransport.startHost();
+        quickPaused = false;
+        messengerTransport.startHost(quickConnect.get());
     }
 
-    public void connectMessenger(String fingerprint, String password) {
+    public void connectMessenger(String phrase, String password) {
+        connectMessenger(phrase, password, false);
+    }
+
+    private void connectMessenger(String phrase, String password, boolean automatic) {
         if (!messengerAvailable() || !messengerRequester()) {
             messengerStatus = "Enable Waypearl messenger in requester mode.";
             return;
@@ -930,7 +991,8 @@ public class Waypearl extends MouseAwareModule {
         messengerTransport = createMessenger();
         messengerTransportMode = moduleMode.get();
         messengerStatus = "Connecting...";
-        messengerTransport.connect(mc.getSession().getUsername(), password, fingerprint);
+        quickPaused = false;
+        messengerTransport.connect(mc.getSession().getUsername(), password, phrase, automatic);
     }
 
     public void enrollMessenger(String name, String password) {
@@ -939,7 +1001,7 @@ public class Waypearl extends MouseAwareModule {
             return;
         }
         if (!WaypearlLocalMessenger.validPassword(password)) {
-            error("Use a password of 16-128 characters.");
+            error("Use a password of %s.", WaypearlLocalMessenger.PASSWORD_LENGTH);
             return;
         }
         stopMessenger();
@@ -1148,6 +1210,13 @@ public class Waypearl extends MouseAwareModule {
             || (moduleMode.get() == ModuleMode.Assistant && (mc.world == null || mc.player == null))
             || (moduleMode.get() == ModuleMode.Assistant && !messengerTransport.peer().isEmpty()
                 && !isMessengerPeerAllowed(messengerTransport.peer())))) stopMessenger();
+        if (!messengerEnabled.get()) quickPaused = false;
+        if (quickConnect.get() && messengerRequester() && messengerTransport != null && messengerTransport.lostConnection())
+            stopMessenger();
+        if (messengerAvailable() && quickConnect.get() && !quickPaused && messengerTransport == null) {
+            if (messengerRequester()) connectMessenger("", "", true);
+            else if (mc.world != null && mc.player != null) startMessengerHost();
+        }
         if (mc.world == null || mc.player == null) return;
         if (moduleMode.get() != ModuleMode.Assistant) {
             if (walkState != WalkState.IDLE && walkState != WalkState.ABORTED) abortWalk("Assistant mode changed.");
@@ -1177,6 +1246,11 @@ public class Waypearl extends MouseAwareModule {
         wasMessengerPullPressed = pullPressed;
         wasMessengerQuickPressed = quickPressed;
         if (walkWorld != null && mc.world != walkWorld) abortWalk("World changed.");
+        int radius = range.get();
+        nearbyPearls = renderMode.get() == RenderMode.Default && getColumnLines().isEmpty()
+            ? List.of()
+            : mc.world.getEntitiesByClass(EnderPearlEntity.class, mc.player.getBoundingBox().expand(radius),
+                pearl -> mc.player.distanceTo(pearl) <= radius);
         if (mc.world.getRegistryKey() == World.NETHER) return;
 
         boolean selfPressed = selfTriggerKey.get().isPressed();
@@ -1274,13 +1348,12 @@ public class Waypearl extends MouseAwareModule {
 
     private void updatePearlMemory() {
         Map<String, Vec3d[]> lines = getColumnLines();
+        if (lines.isEmpty() || nearbyPearls.isEmpty()) return;
+        boolean changed = false;
         String server = currentServerKey();
         String dimension = currentDimensionKey();
         String botName = botUsername.get().trim();
-        for (Entity e : mc.world.getEntities()) {
-            if (e.getType() != EntityType.ENDER_PEARL) continue;
-            if (mc.player.distanceTo(e) > range.get()) continue;
-
+        for (EnderPearlEntity e : nearbyPearls) {
             int    px  = (int) Math.floor(e.getX());
             int    pz  = (int) Math.floor(e.getZ());
             String key = px + "," + pz;
@@ -1296,11 +1369,8 @@ public class Waypearl extends MouseAwareModule {
                 previous = pearlMemory.get(memoryKey);
             }
 
-            String ownerName = "unknown";
-            if (e instanceof EnderPearlEntity pearl) {
-                Entity owner = pearl.getOwner();
-                if (owner != null) ownerName = owner.getName().getString();
-            }
+            Entity owner = e.getOwner();
+            String ownerName = owner == null ? "unknown" : owner.getName().getString();
             if (ownerName.equals("unknown") && previous != null) ownerName = previous.owner();
             if (!botName.isEmpty() && ownerName.equalsIgnoreCase(botName)) continue;
             if (trapdoor == null && previous != null) trapdoor = previous.trapdoor();
@@ -1309,7 +1379,7 @@ public class Waypearl extends MouseAwareModule {
                 BlockPos.ofFloored(e.getX(), e.getY(), e.getZ()), trapdoor,
                 previous == null ? System.currentTimeMillis() : previous.discoveredMs());
             boolean newlyDiscovered = previous == null;
-            rememberPearl(record);
+            changed |= rememberPearl(record);
             seenPearlIds.add(e.getId());
 
             if (newlyDiscovered) {
@@ -1317,6 +1387,7 @@ public class Waypearl extends MouseAwareModule {
                 mc.player.sendMessage(Text.literal("[Waypearl] New stasis pearl — owner: " + ownerName), false);
             }
         }
+        if (changed) savePearlCache();
     }
 
     private void sendNotifyMessage(String target) {
@@ -1584,6 +1655,7 @@ public class Waypearl extends MouseAwareModule {
 
     private List<PearlRecord> scanLiveTargets() {
         List<PearlRecord> found = new ArrayList<>();
+        boolean changed = false;
         Map<String, Vec3d[]> lines = getColumnLines();
         String botName = botUsername.get().trim();
         String server = currentServerKey();
@@ -1617,9 +1689,10 @@ public class Waypearl extends MouseAwareModule {
             PearlRecord record = new PearlRecord(e.getId(), e.getUuid(), server, dimension, ownerName,
                 BlockPos.ofFloored(e.getX(), e.getY(), e.getZ()), trapdoor,
                 previous == null ? System.currentTimeMillis() : previous.discoveredMs());
-            rememberPearl(record);
+            changed |= rememberPearl(record);
             found.add(record);
         }
+        if (changed) savePearlCache();
         return found;
     }
 
@@ -1636,7 +1709,7 @@ public class Waypearl extends MouseAwareModule {
         return server + "|" + dimension + "|" + pearlUuid;
     }
 
-    private void rememberPearl(PearlRecord record) {
+    private boolean rememberPearl(PearlRecord record) {
         String key = pearlMemoryKey(record.server(), record.dimension(), record.uuid());
         boolean changed;
         synchronized (pearlMemory) {
@@ -1646,7 +1719,7 @@ public class Waypearl extends MouseAwareModule {
                 || !previous.pearlPos().equals(record.pearlPos())
                 || !Objects.equals(previous.trapdoor(), record.trapdoor());
         }
-        if (changed) savePearlCache();
+        return changed;
     }
 
     private void loadPearlCache() {
@@ -2194,6 +2267,7 @@ public class Waypearl extends MouseAwareModule {
     }
 
     private void runColumnScan(BlockPos origin, int r, Map<Long, WorldChunk> chunks) {
+        BlockPos.Mutable cursor = new BlockPos.Mutable();
         Map<String, int[]> yExtents = new HashMap<>();
         Map<String, Vec3d[]> newLines = new LinkedHashMap<>();
 
@@ -2209,7 +2283,7 @@ public class Waypearl extends MouseAwareModule {
 
                 int lowestY = Integer.MAX_VALUE, highestY = Integer.MIN_VALUE;
                 for (int y = minY; y <= maxY; y++) {
-                    if (chunk.getBlockState(new BlockPos(x, y, z)).getBlock() != Blocks.BUBBLE_COLUMN) continue;
+                    if (chunk.getBlockState(cursor.set(x, y, z)).getBlock() != Blocks.BUBBLE_COLUMN) continue;
                     if (y < lowestY)  lowestY  = y;
                     if (y > highestY) highestY = y;
                 }
@@ -2246,6 +2320,14 @@ public class Waypearl extends MouseAwareModule {
     @EventHandler
     private void onRender3D(Render3DEvent event) {
         if (mc.world == null || mc.player == null) return;
+        if (nearbyPearls.isEmpty()) {
+            if (!trackedGlowIds.isEmpty()) {
+                GlowingRegistry.clear(Waypearl.class);
+                trackedGlowIds.clear();
+            }
+            BEAM_POS_CACHE.clear();
+            return;
+        }
 
         if (renderMode.get() == RenderMode.Default) {
             renderDefaultMode(event);
@@ -2266,10 +2348,8 @@ public class Waypearl extends MouseAwareModule {
         Map<String, Vec3d> activePearlPos = new HashMap<>();
         Set<Integer> activePearlIds = new HashSet<>();
 
-        for (Entity e : mc.world.getEntities()) {
-            if (e.getType() != EntityType.ENDER_PEARL) continue;
-            if (mc.player.distanceTo(e) > r) continue;
-
+        for (EnderPearlEntity e : nearbyPearls) {
+            if (mc.world.getEntityById(e.getId()) != e || mc.player.distanceTo(e) > r) continue;
             Vec3d pos = e.getLerpedPos(com.example.addon.utils.MinecraftCompat.tickProgress(mc.getRenderTickCounter(), true));
             int    px  = (int) Math.floor(e.getX());
             int    pz  = (int) Math.floor(e.getZ());
@@ -2295,11 +2375,9 @@ public class Waypearl extends MouseAwareModule {
         ShapeMode    capMode  = capShapeMode.get();
         boolean      capBloom = capGlow.get();
 
-        for (Map.Entry<String, Vec3d[]> entry : lines.entrySet()) {
-            Vec3d pearlPos = activePearlPos.get(entry.getKey());
-            if (pearlPos == null) continue;
-
-            Vec3d[] line = entry.getValue();
+        for (Map.Entry<String, Vec3d> entry : activePearlPos.entrySet()) {
+            Vec3d pearlPos = entry.getValue();
+            Vec3d[] line = lines.get(entry.getKey());
             double cx = pearlPos.x;
             double cz = pearlPos.z;
             double botY = line[0].y;
@@ -2321,12 +2399,10 @@ public class Waypearl extends MouseAwareModule {
             }
         }
 
-        for (Entity e : mc.world.getEntities()) {
-            if (!(e instanceof EnderPearlEntity pearl)) continue;
-            if (mc.player.distanceTo(e) > r) continue;
+        for (EnderPearlEntity pearl : nearbyPearls) {
             if (!activePearlIds.contains(pearl.getId())) continue;
 
-            boolean isOwn = pearl.getOwner() != null && pearl.getOwner().equals(mc.player);
+            boolean isOwn = mc.player.equals(pearl.getOwner());
 
             if (isOwn && highlightOwnPearl.get()) {
                 GlowingRegistry.add(Waypearl.class, pearl.getId(), buildGlowArgb(ownPearlColor.get(), 3));
@@ -2350,13 +2426,12 @@ public class Waypearl extends MouseAwareModule {
         int r = range.get();
         Set<Integer> activePearlIds = new HashSet<>();
 
-        for (Entity e : mc.world.getEntities()) {
-            if (!(e instanceof EnderPearlEntity pearl)) continue;
-            if (mc.player.distanceTo(e) > r) continue;
+        for (EnderPearlEntity pearl : nearbyPearls) {
+            if (mc.world.getEntityById(pearl.getId()) != pearl || mc.player.distanceTo(pearl) > r) continue;
 
             int pearlId = pearl.getId();
             activePearlIds.add(pearlId);
-            boolean isOwn = pearl.getOwner() != null && pearl.getOwner().equals(mc.player);
+            boolean isOwn = mc.player.equals(pearl.getOwner());
 
             if (isOwn && highlightOwnPearl.get()) {
                 if (poOwnOutlineEnabled.get()) {

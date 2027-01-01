@@ -27,14 +27,13 @@ import com.example.addon.hud.TimeThrottleHUD;
 import com.example.addon.hud.TimmyIconHud;
 import com.example.addon.hud.WaypearlMessengerHud;
 import com.example.addon.modules.exploration.Baromine;
-import com.example.addon.modules.exploration.ChambersAssistant;
-import com.example.addon.modules.exploration.CityAssistant;
+import com.example.addon.modules.exploration.Gatekeeper;
+import com.example.addon.modules.exploration.LandmarkAssistant;
+import com.example.addon.hud.LandmarkHud;
 import com.example.addon.modules.exploration.DungeonAssistant;
 import com.example.addon.modules.exploration.EightToOne;
-import com.example.addon.modules.exploration.Gatekeeper;
 import com.example.addon.modules.exploration.InspectorGadget;
 import com.example.addon.modules.exploration.LavaMarker;
-import com.example.addon.modules.exploration.ManorAssistant;
 import com.example.addon.modules.exploration.PortalMaker;
 import com.example.addon.modules.exploration.Raidar;
 import com.example.addon.modules.exploration.SignScanner;
@@ -94,14 +93,13 @@ public class Tim extends MeteorAddon {
         Modules modules = Modules.get();
         modules.add(new Ahoy());
         modules.add(new Baromine());
-        modules.add(new ChambersAssistant());
-        modules.add(new CityAssistant());
+        modules.add(new Gatekeeper());
+        modules.add(new LandmarkAssistant());
         modules.add(new Detonova());
         modules.add(new DogTag());
         modules.add(new DungeonAssistant());
         modules.add(new EightToOne());
         modules.add(new ElytraAssistant());
-        modules.add(new Gatekeeper());
         modules.add(new Graveyard());
         modules.add(new Groundwork());
         modules.add(new Handhold());
@@ -112,7 +110,6 @@ public class Tim extends MeteorAddon {
         modules.add(new Inventory101());
         modules.add(new LavaMarker());
         modules.add(new LootLens());
-        modules.add(new ManorAssistant());
         modules.add(new Manuscript());
         modules.add(new Mendbot());
         modules.add(new Mobanom());
@@ -138,6 +135,7 @@ public class Tim extends MeteorAddon {
 
         // HUD elements (A-Z)
         Hud.get().register(BaromineHud.INFO);
+        Hud.get().register(LandmarkHud.INFO);
         Hud.get().register(ChambersAssistantHud.INFO);
         Hud.get().register(CityAssistantHud.INFO);
         Hud.get().register(DetonovaHud.INFO);

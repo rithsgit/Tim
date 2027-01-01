@@ -29,8 +29,7 @@ public final class SurfacePathProcess implements IBaritoneProcess {
     private final Consumer<String> report;
     private final String name;
     private final Function<BlockPos, Goal> goalFactory;
-    private List<BlockPos> candidates = List.of();
-    private int candidateIndex;
+    private final PathCandidates<BlockPos> candidates = new PathCandidates<>();
     private int ticks;
     private Goal goal;
     private boolean active;
@@ -71,9 +70,8 @@ public final class SurfacePathProcess implements IBaritoneProcess {
     public void start(List<BlockPos> destinations, boolean allowBreak, boolean allowPlace) {
         if (active || destinations.isEmpty() || !isBaritoneIdle()) throw new IllegalStateException("Baritone is not idle or no destinations were supplied");
         settings.apply(allowBreak, allowPlace);
-        candidates = List.copyOf(destinations);
-        candidateIndex = 0;
-        goal = goalFactory.apply(candidates.get(0));
+        candidates.reset(destinations);
+        goal = goalFactory.apply(candidates.current());
         ticks = 0;
         active = true;
         stopping = false;
@@ -88,7 +86,8 @@ public final class SurfacePathProcess implements IBaritoneProcess {
     }
 
     public void stop(String message) {
-        if (active && !stopping) {
+        if (active && (!stopping || interrupting)) {
+            interrupting = false;
             stopping = true;
             stopMessage = message;
         }
@@ -96,14 +95,18 @@ public final class SurfacePathProcess implements IBaritoneProcess {
 
     public void interrupt(String message) {
         if (active && !stopping) {
-            interrupting = true;
             stop(message);
+            interrupting = true;
         }
     }
 
     @Override
     public boolean isActive() {
         return active;
+    }
+
+    public List<BlockPos> remainingDestinations() {
+        return candidates.remaining();
     }
 
     public Result result() {
@@ -139,11 +142,17 @@ public final class SurfacePathProcess implements IBaritoneProcess {
             stop(name + " stopped because Baritone route settings changed.");
             return onTick(false, isSafeToCancel);
         }
-        BlockPos target = candidates.get(candidateIndex);
+        BlockPos target = candidates.current();
         if (!retryPending) {
             if (!destinationValid.test(target)) {
                 invalidCandidates++;
                 retryPending = true;
+            } else if (goal.isInGoal(baritone.getPlayerContext().playerFeet())) {
+                if (!isSafeToCancel) return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL);
+                result = Result.Arrived;
+                arrivedAt = target;
+                finish(name + " arrived at the destination.");
+                return null;
             } else if (calcFailed) {
                 failedCalculations++;
                 retryPending = true;
@@ -154,24 +163,18 @@ public final class SurfacePathProcess implements IBaritoneProcess {
         }
         if (retryPending) {
             if (!isSafeToCancel) return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL);
-            if (++candidateIndex >= candidates.size()) {
+            invalidCandidates += candidates.advance(destinationValid);
+            if (candidates.remaining().isEmpty()) {
                 result = Result.Failed;
                 finish(name + " failed: no reachable candidate found.");
                 return null;
             }
-            target = candidates.get(candidateIndex);
+            target = candidates.current();
             goal = goalFactory.apply(target);
             ticks = 0;
             retryPending = false;
             report.accept(name + " trying another destination.");
             return new PathingCommand(goal, PathingCommandType.FORCE_REVALIDATE_GOAL_AND_PATH);
-        }
-        if (goal.isInGoal(baritone.getPlayerContext().playerFeet())) {
-            if (!isSafeToCancel) return new PathingCommand(null, PathingCommandType.CANCEL_AND_SET_GOAL);
-            result = Result.Arrived;
-            arrivedAt = target;
-            finish(name + " arrived at the destination.");
-            return null;
         }
         return new PathingCommand(goal, PathingCommandType.SET_GOAL_AND_PATH);
     }
@@ -182,7 +185,7 @@ public final class SurfacePathProcess implements IBaritoneProcess {
         stopping = false;
         settings.restore();
         goal = null;
-        candidates = List.of();
+        candidates.reset(List.of());
         if (message != null) report.accept(message);
     }
 

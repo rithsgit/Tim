@@ -13,7 +13,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public class InactivityFpsLimiterMixin {
     @Inject(method = "update", at = @At("RETURN"), cancellable = true)
     private void timethrottle$unfocusedLimit(CallbackInfoReturnable<Integer> cir) {
-        Timethrottle module = Modules.get().get(Timethrottle.class);
+        Modules modules = Modules.get();
+        if (modules == null) return;
+        Timethrottle module = modules.get(Timethrottle.class);
         if (module == null || !module.isActive()) return;
 
         MinecraftClient client = MinecraftClient.getInstance();

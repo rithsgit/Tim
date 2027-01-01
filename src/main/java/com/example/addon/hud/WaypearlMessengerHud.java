@@ -25,6 +25,8 @@ public class WaypearlMessengerHud extends HudElement {
     public enum IconPosition { Left, Right, Above, Below }
     public enum Alignment { Left, Center, Right }
 
+    private final WaypearlHudText layout = new WaypearlHudText();
+
     private static final ItemStack PEARL_ICON = new ItemStack(Items.ENDER_PEARL);
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final Setting<Double> textScale = HudAppearance.addTextScale(sgGeneral);
@@ -79,8 +81,7 @@ public class WaypearlMessengerHud extends HudElement {
             }
             text = "Waypearl: waiting for messages";
         } else {
-            List<String> messages = module.messengerMessages();
-            text = messages.isEmpty() ? "Waypearl: " + module.messengerStatus() : messages.get(messages.size() - 1);
+            text = module.latestMessengerText();
         }
 
         double layoutScale = scale.get();
@@ -90,8 +91,8 @@ public class WaypearlMessengerHud extends HudElement {
         double lineGap = 2 * layoutScale * paddingScale.get();
         double padX = 4 * layoutScale * paddingScale.get();
         double padY = 2 * layoutScale * paddingScale.get();
-        List<String> lines = WaypearlHudText.wrap(text, messageWidth.get() * layoutScale * textScale.get(),
-            value -> renderer.textWidth(value, shadow, fontScale));
+        List<String> lines = layout.layout(text, messageWidth.get() * layoutScale * textScale.get(),
+            fontScale, lineHeight, shadow, value -> renderer.textWidth(value, shadow, fontScale));
         double textWidth = 0;
         for (String line : lines) textWidth = Math.max(textWidth, renderer.textWidth(line, shadow, fontScale));
         double textHeight = lineHeight * lines.size() + lineGap * (lines.size() - 1);

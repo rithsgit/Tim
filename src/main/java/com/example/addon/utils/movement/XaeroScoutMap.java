@@ -1,15 +1,19 @@
 package com.example.addon.utils.movement;
 
+import com.example.addon.modules.movement.RocketPilot;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.BitSet;
+import java.util.List;
 import java.util.UUID;
 
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.gui.screen.Screen;
 import xaero.map.MapProcessor;
 import xaero.map.WorldMapSession;
+import xaero.map.gui.IRightClickableElement;
+import xaero.map.gui.dropdown.rightclick.RightClickOption;
 
 /** Only accessed when Xaero's World Map is installed. */
 public final class XaeroScoutMap implements AreaScout.Coverage {
@@ -26,11 +30,30 @@ public final class XaeroScoutMap implements AreaScout.Coverage {
         file = FabricLoader.getInstance().getConfigDir().resolve("tim").resolve("area-scout").resolve(key + ".txt");
     }
 
-    public static XaeroScoutMap current(Object world, Object dimension) {
+    public static void addTargetOption(List<RightClickOption> options, IRightClickableElement map,
+                                       RocketPilot pilot, int x, int z, String label, RocketPilot.FlightPattern pattern) {
+        options.add(new RightClickOption(label, options.size(), map) {
+            @Override
+            public void onAction(Screen screen) {
+                pilot.startMapFlight(pattern, x, z);
+            }
+        });
+    }
+
+    public static boolean viewing(Object world, Object dimension) {
+        return viewedMap(world, dimension) != null;
+    }
+
+    private static MapProcessor viewedMap(Object world, Object dimension) {
         WorldMapSession session = WorldMapSession.getCurrentSession();
         MapProcessor map = session == null ? null : session.getMapProcessor();
-        if (map == null || map.getWorld() != world || !map.isMapWorldUsable() || map.isWaitingForWorldUpdate()
-            || !dimension.equals(map.getMapWorld().getCurrentDimensionId())
+        return map != null && map.getWorld() == world && map.isMapWorldUsable() && !map.isWaitingForWorldUpdate()
+            && dimension.equals(map.getMapWorld().getCurrentDimensionId()) ? map : null;
+    }
+
+    public static XaeroScoutMap current(Object world, Object dimension) {
+        MapProcessor map = viewedMap(world, dimension);
+        if (map == null
             || !map.getMapSaveLoad().isRegionDetectionComplete() || map.getCurrentWorldId() == null
             || map.getCurrentDimId() == null || map.getCurrentMWId() == null) {
             throw new IllegalStateException("Wait for Xaero's World Map to load the player's dimension.");
@@ -42,23 +65,12 @@ public final class XaeroScoutMap implements AreaScout.Coverage {
         return processor == other.processor && layer == other.layer && file.equals(other.file);
     }
 
-    public void save(AreaScout.Area area) throws IOException {
-        Files.createDirectories(file.getParent());
-        Files.writeString(file, area.originX() + " " + area.originZ());
+    public void save(ScoutQueue queue) throws IOException {
+        queue.save(file);
     }
 
-    public AreaScout.Area load() throws IOException {
-        if (Files.notExists(file)) throw new IOException("Use Create Area first.");
-        String[] fields = Files.readString(file).strip().split(" ");
-        if (fields.length != 2) throw new IOException("Invalid Area Scout origin. Recreate the area.");
-        try {
-            int x = Integer.parseInt(fields[0]), z = Integer.parseInt(fields[1]);
-            if (Math.abs((long) x) <= 30_000_000 && Math.abs((long) z) <= 30_000_000)
-                return new AreaScout.Area(x, z);
-        } catch (NumberFormatException ex) {
-            throw new IOException("Invalid Area Scout coordinates.", ex);
-        }
-        throw new IOException("Area Scout origin is outside the world.");
+    public ScoutQueue load() throws IOException {
+        return ScoutQueue.load(file);
     }
 
     @Override

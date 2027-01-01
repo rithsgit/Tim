@@ -16,7 +16,6 @@ import com.example.addon.utils.movement.EnderChestWaterRecovery;
 import com.example.addon.utils.movement.OceanBreachAscent;
 import com.example.addon.utils.movement.OceanBreachSequence;
 import com.example.addon.utils.PathSettingsMigration;
-import com.example.addon.utils.movement.SafeWalkSupport;
 import com.example.addon.utils.movement.SurfaceDestinationSearch;
 import com.example.addon.utils.movement.SurfacePathProcess;
 import com.example.addon.utils.movement.SurfacePathSettings;
@@ -51,7 +50,6 @@ import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.gui.Element;
-import net.minecraft.component.DataComponentTypes;
 import net.minecraft.client.gui.screen.ingame.CreativeInventoryScreen;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.client.gui.screen.ingame.InventoryScreen;
@@ -138,13 +136,6 @@ public class Tweaker extends MouseAwareModule {
     private final Setting<Boolean> airPlace = settings.getDefaultGroup().add(new BoolSetting.Builder()
         .name("air-place")
         .description("Place one held block in mid-air per use-key press.")
-        .defaultValue(false)
-        .build()
-    );
-
-    private final Setting<Boolean> handsfree = settings.getDefaultGroup().add(new BoolSetting.Builder()
-        .name("handsfree")
-        .description("Keep attacking, mining and placing blocks from the free hand while eating or drinking. Lets Portal Maker and Server Healthcare System work together.")
         .defaultValue(false)
         .build()
     );
@@ -342,7 +333,7 @@ public class Tweaker extends MouseAwareModule {
 
     private final Setting<PathMode> pathMode = sgPathfinding.add(displayName(new EnumSetting.Builder<PathMode>()
         .name("path-mode")
-        .description("Destination the path key walks to: the nearest Overworld surface or the nearest loaded ender chest.")
+        .description("Destination the path key walks to: the nearest Overworld surface or the nearest reachable loaded ender chest.")
         .defaultValue(PathMode.Surface)
         .build(), "Path Mode")
     );
@@ -377,7 +368,7 @@ public class Tweaker extends MouseAwareModule {
 
     private final Setting<Boolean> pathTerrainChanges = sgPathfinding.add(displayName(new BoolSetting.Builder()
         .name("path-allow-breaking-and-placement")
-        .description("Allow both Surface Path and Ender Chest Path to break and place blocks. Applies when a route starts.")
+        .description("Allow both Surface Path and Ender Chest Path to break and place blocks. Changing this stops the current route.")
         .defaultValue(false)
         .build(), "Allow Break/Placement")
     );
@@ -453,15 +444,13 @@ public class Tweaker extends MouseAwareModule {
     private net.minecraft.client.network.ClientPlayerEntity takeoffSneakReleasePlayer;
     private net.minecraft.client.world.ClientWorld takeoffSneakReleaseWorld;
     private SurfacePathProcess surfacePath;
-    private net.minecraft.client.world.ClientWorld surfacePathWorld;
-    private net.minecraft.client.network.ClientPlayerEntity surfacePathPlayer;
+    private net.minecraft.client.world.ClientWorld pathWorld;
+    private net.minecraft.client.network.ClientPlayerEntity pathPlayer;
     private SurfacePathProcess enderChestPath;
     private EnderChestWaterRecovery enderChestRecovery;
-    private BlockPos enderChestTarget;
-    private boolean enderChestTerrainChanges;
+    private List<BlockPos> enderChestTargets = List.of();
+    private boolean routeTerrainChanges;
     private boolean enderChestAirWarned;
-    private net.minecraft.client.world.ClientWorld enderChestPathWorld;
-    private net.minecraft.client.network.ClientPlayerEntity enderChestPathPlayer;
     private List<BlockPos> underwaterEscapeBlocks = List.of();
     private List<BlockState> underwaterEscapeOriginals = List.of();
     private boolean underwaterEscapeChest;
@@ -470,11 +459,9 @@ public class Tweaker extends MouseAwareModule {
     private boolean surfaceWaterFallbackPending;
     private boolean surfaceWaterSearchAttempted;
     private boolean surfaceWaterHandoff;
-    private boolean surfaceHandoffTerrainChanges;
     private int surfaceHandoffTicks;
     private boolean chestWaterSearchAttempted;
     private boolean waterSearchChest;
-    private boolean waterSearchTerrainChanges;
     private WaterEscapeNavigator waterNavigator;
     private OceanBreachAscent waterAscent;
     private Vec2f waterAscentDirection = Vec2f.ZERO;
@@ -490,7 +477,6 @@ public class Tweaker extends MouseAwareModule {
     private int underwaterEscapeTop;
     private boolean underwaterEscapeAirWarned;
 
-    private int handsfreeUseCooldown;
     private int sneakBridgeCooldown;
     private HandledScreen<?> quickCloseScreen;
     private Vec3d quickCloseOrigin;
@@ -517,16 +503,48 @@ public class Tweaker extends MouseAwareModule {
     }
 
     private void onPathKey() {
-        if (mc.currentScreen != null || !mc.isWindowFocused() || mc.world == null) return;
-        boolean enderChestActive = enderChestRecovery != null || (enderChestPath != null && enderChestPath.isActive());
-        boolean surfaceActive = surfaceWaterHandoff || waterNavigator != null || waterAscent != null
-            || !underwaterEscapeBlocks.isEmpty() || oceanBreach != null || (surfacePath != null && surfacePath.isActive());
-        // A running path is always cancelled by the same key, whichever mode is selected now.
-        if (enderChestActive || (!surfaceActive && pathMode.get() == PathMode.EnderChest)) {
-            toggleEnderChestPath();
-        } else if (mc.world.getRegistryKey().equals(World.OVERWORLD)) {
-            toggleSurfacePath();
+        if (!isActive() || mc.currentScreen != null || !mc.isWindowFocused() || mc.world == null) return;
+        if (hasActivePath()) {
+            stopPath("cancelled.");
+            return;
         }
+        boolean chest = pathMode.get() == PathMode.EnderChest;
+        String label = chest ? "Ender Chest Path" : "Surface Path";
+        if (!canPathOnFoot()) {
+            warning("%s requires a living player on foot, outside elytra takeoff.", label);
+            return;
+        }
+        if (chest ? !isEnderChestDimension() : !mc.world.getRegistryKey().equals(World.OVERWORLD)) {
+            warning(chest ? "Ender Chest Path is available only in the Overworld, Nether, and End."
+                : "Surface Path is available only in the Overworld.");
+            return;
+        }
+        if (!BaritoneUtils.IS_AVAILABLE) {
+            warning("%s requires Baritone to be installed and available.", label);
+            return;
+        }
+        IBaritone baritone = BaritoneAPI.getProvider().getPrimaryBaritone();
+        if (chest && enderChestPath == null) enderChestPath = new SurfacePathProcess(baritone,
+            new SurfacePathSettings(BaritoneAPI.getSettings(), true), this::isEnderChestDestination,
+            this::reportSurfacePath, "Ender Chest Path", SurfacePathProcess::adjacentChestGoal);
+        if (!chest && surfacePath == null) surfacePath = new SurfacePathProcess(baritone,
+            new SurfacePathSettings(BaritoneAPI.getSettings(), true), this::isCurrentSurfaceDestination, this::reportSurfacePath);
+        if (!(chest ? enderChestPath : surfacePath).isBaritoneIdle()) {
+            warning("%s cannot start while Baritone is busy.", label);
+            return;
+        }
+        pathWorld = mc.world;
+        pathPlayer = mc.player;
+        routeTerrainChanges = pathTerrainChanges.get();
+        waterAscentReroutes = 0;
+        if (chest) startEnderChestPath();
+        else startSurfacePath();
+        if (hasActivePath() && safeWalk.get()) warning("Safe Walk is paused while %s is active.", label);
+    }
+
+    private boolean canPathOnFoot() {
+        return mc.player != null && mc.player.isAlive() && takeoffSequence == null
+            && !mc.player.getAbilities().flying && !mc.player.isGliding() && !mc.player.hasVehicle();
     }
 
     @Override
@@ -551,13 +569,18 @@ public class Tweaker extends MouseAwareModule {
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
-        if (handsfreeUseCooldown > 0) handsfreeUseCooldown--;
         tickAntiAfk();
         tickQuickClose();
         tickSneakBridge();
         if (controllingKeys && !shouldControlKeys()) releaseKeys();
         if (!mc.options.useKey.isPressed()) airPlaceConsumed = false;
         tickTakeoff();
+        if (!hasActivePath()) return;
+        if (mc.world == null || mc.world != pathWorld || mc.player != pathPlayer
+            || !canPathOnFoot() || pathTerrainChanges.get() != routeTerrainChanges) {
+            stopPath("stopped: player, world or terrain permissions changed.");
+            return;
+        }
         if (waterNavigator != null) {
             tickConnectedWaterTravel();
             return;
@@ -570,8 +593,8 @@ public class Tweaker extends MouseAwareModule {
             tickUnderwaterEscape();
             return;
         }
-        tickSurfacePath();
-        tickEnderChestPath();
+        if (enderChestRecovery != null) tickEnderChestPath();
+        else tickSurfacePath();
     }
 
     public boolean handleAirPlace() {
@@ -688,36 +711,6 @@ public class Tweaker extends MouseAwareModule {
         sneakBridgeCooldown = sneakBridgeDelay.get();
     }
 
-    public boolean handsfreeEnabled() {
-        return isActive() && handsfree.get();
-    }
-
-    public boolean handsfreeEating() {
-        return handsfreeEnabled() && mc.player != null && mc.interactionManager != null
-            && mc.player.isUsingItem() && mc.player.getActiveItem().contains(DataComponentTypes.CONSUMABLE);
-    }
-
-    // Held-use input only counts as handsfree while the use key is still down, so releasing it still cancels eating.
-    public boolean handsfreeInputActive() {
-        return handsfreeEating() && mc.options.useKey.isPressed();
-    }
-
-    public Hand handsfreeFreeHand() {
-        return mc.player.getActiveHand() == Hand.MAIN_HAND ? Hand.OFF_HAND : Hand.MAIN_HAND;
-    }
-
-    public boolean handleHandsfreeUse() {
-        if (!handsfreeEating()) return false;
-        if (handsfreeUseCooldown > 0) return true;
-        handsfreeUseCooldown = 4;
-
-        Hand hand = handsfreeFreeHand();
-        if (!(mc.player.getStackInHand(hand).getItem() instanceof BlockItem)
-            || !(mc.crosshairTarget instanceof BlockHitResult hit) || hit.getType() != HitResult.Type.BLOCK) return true;
-        if (mc.interactionManager.interactBlock(mc.player, hand, hit).isAccepted()) mc.player.swingHand(hand);
-        return true;
-    }
-
     @EventHandler
     private void onAirPlaceKeyRelease(KeyEvent event) {
         InputUtil.Key key = MeteorCompat.boundKey(mc.options.useKey);
@@ -767,6 +760,11 @@ public class Tweaker extends MouseAwareModule {
         resetTakeoff();
         takeoffSneakDown = false;
         clearTakeoffSneakRelease();
+        if (hasActivePath()) stopPath("stopped: Tweaker disabled.");
+    }
+
+    private void stopPath(String reason) {
+        boolean chest = enderChestRecovery != null || (enderChestPath != null && enderChestPath.isActive());
         stopOceanBreach();
         stopUnderwaterEscape();
         stopConnectedWaterTravel();
@@ -775,69 +773,43 @@ public class Tweaker extends MouseAwareModule {
         surfaceBreachRouting = false;
         surfaceWaterFallbackPending = false;
         surfaceWaterHandoff = false;
-        if (surfacePath != null) surfacePath.stop("Surface Path stopped: Tweaker disabled.");
-        if (enderChestPath != null) enderChestPath.stop("Ender Chest Path stopped: Tweaker disabled.");
         enderChestRecovery = null;
-        enderChestTarget = null;
+        enderChestTargets = List.of();
+        SurfacePathProcess process = chest ? enderChestPath : surfacePath;
+        String message = (chest ? "Ender Chest Path " : "Surface Path ") + reason;
+        if (process != null && process.isActive()) process.stop(message);
+        else info("%s", message);
     }
 
-    private void toggleEnderChestPath() {
-        if (enderChestRecovery != null) {
-            stopConnectedWaterTravel();
-            stopUnderwaterEscape();
-            stopEnderChestRecovery("Ender Chest Path cancelled.");
-            return;
-        }
-        if (enderChestPath != null && enderChestPath.isActive()) {
-            enderChestPath.stop("Ender Chest Path cancelled.");
-            return;
-        }
-        if (mc.world == null || mc.player == null || !mc.player.isAlive()) {
-            warning("Ender Chest Path requires a living player in a world.");
-            return;
-        }
-        if (!isEnderChestDimension()) {
-            warning("Ender Chest Path is available only in the Overworld, Nether, and End.");
-            return;
-        }
-        if (waterNavigator != null || waterAscent != null || !underwaterEscapeBlocks.isEmpty() || oceanBreach != null || surfaceWaterHandoff || surfaceBreachRouting || surfaceFallbackPending || takeoffSequence != null || mc.player.isGliding() || mc.player.getAbilities().flying || mc.player.hasVehicle()) {
-            warning("Ender Chest Path requires the player to be on foot, outside elytra takeoff.");
-            return;
-        }
-        if (!BaritoneUtils.IS_AVAILABLE) {
-            warning("Ender Chest Path requires Baritone to be installed and available.");
-            return;
-        }
-        IBaritone baritone = BaritoneAPI.getProvider().getPrimaryBaritone();
-        if (enderChestPath == null) enderChestPath = new SurfacePathProcess(baritone,
-            new SurfacePathSettings(BaritoneAPI.getSettings(), true), this::isEnderChestDestination,
-            this::reportSurfacePath, "Ender Chest Path", SurfacePathProcess::adjacentChestGoal);
-        if (!enderChestPath.isBaritoneIdle() || (surfacePath != null && surfacePath.isActive())) {
-            warning("Ender Chest Path cannot start while Baritone is busy.");
-            return;
-        }
-        BlockPos chest = SurfaceDestinationSearch.nearestEnderChest(mc.world, mc.player.getBlockPos(),
-            enderChestPathRadius.get());
-        if (chest == null) {
+    private void startEnderChestPath() {
+        enderChestTargets = SurfaceDestinationSearch.enderChests(mc.world, mc.player.getBlockPos(), enderChestPathRadius.get());
+        if (enderChestTargets.isEmpty()) {
             warning("Ender Chest Path found no ender chest in loaded chunks within the search radius.");
             return;
         }
-        enderChestPathWorld = mc.world;
-        enderChestPathPlayer = mc.player;
-        boolean allowTerrainChanges = pathTerrainChanges.get();
-        enderChestTarget = chest;
-        enderChestTerrainChanges = allowTerrainChanges;
         enderChestAirWarned = false;
         chestEscapeAttempted = false;
         chestWaterSearchAttempted = false;
-        waterAscentReroutes = 0;
         enderChestRecovery = new EnderChestWaterRecovery();
-        enderChestPath.start(List.of(chest), allowTerrainChanges, allowTerrainChanges);
-        if (safeWalk.get()) warning("Safe Walk is paused while Ender Chest Path is active.");
+        if (mc.player.isSubmergedInWater()) {
+            if (!mc.world.getRegistryKey().equals(World.OVERWORLD)) {
+                stopEnderChestRecovery("Ender Chest Path stopped: water recovery is only available in the Overworld.");
+                return;
+            }
+            enderChestRecovery.recovering();
+            if (!startConnectedWaterTravel(true))
+                stopEnderChestRecovery("Ender Chest Path stopped: no connected water escape is available.");
+            return;
+        }
+        enderChestPath.start(enderChestTargets, routeTerrainChanges, routeTerrainChanges);
+    }
+
+    private boolean hasEnderChestDestination() {
+        return enderChestTargets.stream().anyMatch(this::isEnderChestDestination);
     }
 
     private boolean isEnderChestDestination(BlockPos pos) {
-        return mc.world == enderChestPathWorld && mc.player == enderChestPathPlayer && isEnderChestDimension()
+        return mc.world == pathWorld && mc.player == pathPlayer && isEnderChestDimension()
             && mc.world.getChunkManager().isChunkLoaded(pos.getX() >> 4, pos.getZ() >> 4)
             && mc.world.getBlockState(pos).isOf(Blocks.ENDER_CHEST);
     }
@@ -849,17 +821,11 @@ public class Tweaker extends MouseAwareModule {
 
     private void tickEnderChestPath() {
         if (enderChestRecovery == null) return;
-        if (mc.world != enderChestPathWorld || mc.player != enderChestPathPlayer || mc.world == null || mc.player == null
-            || !isEnderChestDimension() || !mc.player.isAlive() || mc.player.isGliding() || mc.player.getAbilities().flying || mc.player.hasVehicle()
-            || takeoffSequence != null) {
-            stopEnderChestRecovery("Ender Chest Path stopped: player or world state changed.");
-            return;
-        }
         EnderChestWaterRecovery.Phase phase = enderChestRecovery.phase();
         if (phase == EnderChestWaterRecovery.Phase.Routing) {
             if (!enderChestPath.isActive()) {
                 enderChestRecovery = null;
-                enderChestTarget = null;
+                enderChestTargets = List.of();
                 return;
             }
             if (!mc.player.isSubmergedInWater()) return;
@@ -871,16 +837,13 @@ public class Tweaker extends MouseAwareModule {
                 chestEscapeAttempted = false;
                 chestWaterSearchAttempted = false;
                 waterAscentReroutes = 0;
+                enderChestTargets = enderChestPath.remainingDestinations();
                 enderChestPath.interrupt("Ender Chest Path paused for water recovery.");
             }
             return;
         }
-        if (!isEnderChestDestination(enderChestTarget)) {
+        if (!hasEnderChestDestination()) {
             stopEnderChestRecovery("Ender Chest Path stopped: the target chest is missing or unloaded.");
-            return;
-        }
-        if (pathTerrainChanges.get() != enderChestTerrainChanges) {
-            stopEnderChestRecovery("Ender Chest Path stopped: terrain permissions changed during water recovery.");
             return;
         }
         if (mc.player.getAir() <= 80 && !enderChestAirWarned) {
@@ -916,7 +879,8 @@ public class Tweaker extends MouseAwareModule {
                 stopEnderChestRecovery("Ender Chest Path stopped: the player submerged again before the route resumed.");
                 return;
             }
-            enderChestPath.start(List.of(enderChestTarget), enderChestTerrainChanges, enderChestTerrainChanges);
+            enderChestTargets = enderChestTargets.stream().filter(this::isEnderChestDestination).toList();
+            enderChestPath.start(enderChestTargets, routeTerrainChanges, routeTerrainChanges);
             enderChestAirWarned = false;
             enderChestRecovery.resumed();
             info("Ender Chest Path resumed after water recovery.");
@@ -928,95 +892,14 @@ public class Tweaker extends MouseAwareModule {
         if (underwaterEscapeChest) stopUnderwaterEscape();
         if (enderChestPath != null && enderChestPath.isActive()) enderChestPath.stop(null);
         enderChestRecovery = null;
-        enderChestTarget = null;
+        enderChestTargets = List.of();
         warning("%s", message);
     }
 
-    private void toggleSurfacePath() {
-        if (enderChestRecovery != null) {
-            warning("Surface Path cannot start while Ender Chest Path is active.");
-            return;
-        }
-        if (surfaceWaterHandoff) {
-            surfaceWaterHandoff = false;
-            if (surfacePath != null && surfacePath.isActive()) surfacePath.stop("Surface Path cancelled.");
-            else info("Surface Path cancelled.");
-            return;
-        }
-        if (waterNavigator != null || waterAscent != null) {
-            stopConnectedWaterTravel();
-            info("Surface Path cancelled.");
-            return;
-        }
-        if (!underwaterEscapeBlocks.isEmpty()) {
-            stopUnderwaterEscape();
-            info("Surface Path cancelled.");
-            return;
-        }
-        if (oceanBreach != null) {
-            stopOceanBreach();
-            info("Surface Path cancelled.");
-            return;
-        }
-        if (surfacePath != null && surfacePath.isActive()) {
-            surfaceFallbackPending = false;
-            surfaceNormalFallbackPending = false;
-            surfaceWaterFallbackPending = false;
-            surfacePath.stop("Surface Path cancelled.");
-            return;
-        }
-        if (surfaceBreachRouting) {
-            surfaceBreachRouting = false;
-            surfaceNormalFallbackPending = false;
-            surfaceWaterFallbackPending = false;
-            info("Surface Path cancelled.");
-            return;
-        }
-        if ((surfaceFallbackPending || surfaceWaterFallbackPending) && surfacePath != null
-            && surfacePath.result() == SurfacePathProcess.Result.Failed) {
-            surfaceFallbackPending = false;
-            surfaceWaterFallbackPending = false;
-            info("Surface Path cancelled.");
-            return;
-        }
-        if (mc.world == null || mc.player == null || !mc.player.isAlive()) {
-            warning("Surface Path requires a living player in a world.");
-            return;
-        }
-        if (!mc.world.getRegistryKey().equals(World.OVERWORLD)) {
-            warning("Surface Path is available only in the Overworld.");
-            return;
-        }
-        if (takeoffSequence != null || mc.player.isGliding() || mc.player.getAbilities().flying || mc.player.hasVehicle()) {
-            warning("Surface Path requires the player to be on foot, outside elytra takeoff.");
-            return;
-        }
-        if (!BaritoneUtils.IS_AVAILABLE) {
-            warning("Surface Path requires Baritone to be installed and available.");
-            return;
-        }
-        IBaritone baritone = BaritoneAPI.getProvider().getPrimaryBaritone();
-        if (surfacePath == null) surfacePath = new SurfacePathProcess(baritone,
-            new SurfacePathSettings(BaritoneAPI.getSettings()), this::isCurrentSurfaceDestination, this::reportSurfacePath);
-        if (!surfacePath.isBaritoneIdle() || (enderChestPath != null && enderChestPath.isActive())) {
-            warning("Surface Path cannot start while Baritone is busy.");
-            return;
-        }
-        surfacePathWorld = mc.world;
-        surfacePathPlayer = mc.player;
-        surfaceFallbackPending = false;
-        surfaceNormalFallbackPending = false;
-        surfaceBreachRouting = false;
+    private void startSurfacePath() {
         surfaceEscapeAttempted = false;
         surfaceWaterFallbackPending = false;
         surfaceWaterSearchAttempted = false;
-        surfaceWaterHandoff = false;
-        waterAscentReroutes = 0;
-        info("Surface Path diagnostics: %s; terrain changes %s.",
-            mc.player.isSubmergedInWater() ? "submerged" : "not submerged",
-            pathTerrainChanges.get() ? "enabled" : "disabled");
-        if (mc.player.isSubmergedInWater() && !pathTerrainChanges.get())
-            warning("Surface Path diagnostics: direct underwater breaching is disabled by terrain permissions.");
         if (mc.player.isSubmergedInWater()) {
             if (!startConnectedWaterTravel(false))
                 warning("Surface Path stopped: no connected water escape is available.");
@@ -1050,9 +933,7 @@ public class Tweaker extends MouseAwareModule {
         surfaceBreachRouting = false;
         surfaceFallbackPending = allowBreachFallback && pathTerrainChanges.get();
         surfaceBreachWait = 0;
-        boolean allowTerrainChanges = pathTerrainChanges.get();
-        surfacePath.start(destinations, allowTerrainChanges, allowTerrainChanges);
-        if (safeWalk.get()) warning("Safe Walk is paused while Surface Path is active.");
+        surfacePath.start(destinations, routeTerrainChanges, routeTerrainChanges);
     }
 
     private void reportSurfacePath(String message) {
@@ -1065,15 +946,6 @@ public class Tweaker extends MouseAwareModule {
 
     private void tickSurfacePath() {
         if (surfaceWaterHandoff) {
-            if (mc.world == null || mc.player == null || mc.world != surfacePathWorld
-                || mc.player != surfacePathPlayer || !mc.player.isAlive()
-                || mc.player.isGliding() || mc.player.getAbilities().flying || mc.player.hasVehicle()
-                || pathTerrainChanges.get() != surfaceHandoffTerrainChanges) {
-                surfaceWaterHandoff = false;
-                surfacePath.stop(null);
-                warning("Surface Path stopped: conditions changed during water recovery.");
-                return;
-            }
             if (surfacePath.isActive() || !surfacePath.isBaritoneIdle()) {
                 if (++surfaceHandoffTicks > 100) {
                     surfaceWaterHandoff = false;
@@ -1111,7 +983,7 @@ public class Tweaker extends MouseAwareModule {
                 }
                 surfaceBreachRouting = false;
                 if (surfacePath.result() == SurfacePathProcess.Result.Arrived && surfacePath.arrivedAt() != null
-                    && pathTerrainChanges.get() && mc.player == surfacePathPlayer && mc.world == surfacePathWorld
+                    && pathTerrainChanges.get() && mc.player == pathPlayer && mc.world == pathWorld
                     && mc.player != null && mc.player.isAlive() && validOceanBreachSite(surfacePath.arrivedAt())
                     && clearOceanBreachStagingSpace(surfacePath.arrivedAt())) {
                     oceanBreachBlock = surfacePath.arrivedAt().up(2);
@@ -1119,7 +991,7 @@ public class Tweaker extends MouseAwareModule {
                     oceanBreach = new OceanBreachSequence();
                     warning("Surface Path is breaching the ocean floor. Flooding and drowning are possible.");
                 } else if (surfacePath.result() == SurfacePathProcess.Result.Failed && surfaceNormalFallbackPending
-                    && mc.player == surfacePathPlayer && mc.world == surfacePathWorld
+                    && mc.player == pathPlayer && mc.world == pathWorld
                     && mc.player != null && mc.player.isAlive()) {
                     surfaceNormalFallbackPending = false;
                     warning("Surface Path could not reach an ocean breach site; trying a normal surface route.");
@@ -1134,13 +1006,14 @@ public class Tweaker extends MouseAwareModule {
                 if (!surfacePath.isBaritoneIdle()) {
                     if (++surfaceBreachWait <= 100) return;
                     surfaceFallbackPending = false;
+                    surfaceWaterFallbackPending = false;
                     warning("Surface Path ocean breach stopped: Baritone did not release control.");
                     return;
                 }
                 surfaceFallbackPending = false;
-                if (startUnderwaterEscape(false)) return;
-                if (surfaceWaterFallbackPending && startConnectedWaterTravel(false)) return;
+                boolean tryWater = surfaceWaterFallbackPending;
                 surfaceWaterFallbackPending = false;
+                if (startUnderwaterEscape(false) || (tryWater && startConnectedWaterTravel(false))) return;
                 startOceanBreachRoute(true);
             } else if (surfaceWaterFallbackPending && surfacePath.result() == SurfacePathProcess.Result.Failed) {
                 if (!surfacePath.isBaritoneIdle()) {
@@ -1157,18 +1030,8 @@ public class Tweaker extends MouseAwareModule {
             }
             return;
         }
-        if (mc.world != surfacePathWorld || mc.player != surfacePathPlayer || mc.world == null || mc.player == null
-            || !mc.player.isAlive() || !mc.world.getRegistryKey().equals(World.OVERWORLD)
-            || mc.player.isGliding() || mc.player.getAbilities().flying || mc.player.hasVehicle()
-            || takeoffSequence != null) {
-            surfaceFallbackPending = false;
-            surfaceNormalFallbackPending = false;
-            surfacePath.stop("Surface Path stopped: player or world state changed.");
-            return;
-        }
         if (mc.player.isSubmergedInWater()) {
             surfaceWaterHandoff = true;
-            surfaceHandoffTerrainChanges = pathTerrainChanges.get();
             surfaceHandoffTicks = 0;
             surfaceFallbackPending = false;
             surfaceWaterFallbackPending = false;
@@ -1181,8 +1044,8 @@ public class Tweaker extends MouseAwareModule {
     }
 
     private boolean startOceanBreachRoute(boolean reportMissing) {
-        if (!pathTerrainChanges.get() || mc.world == null || mc.player == null || mc.player != surfacePathPlayer
-            || mc.world != surfacePathWorld || !mc.player.isAlive()) return false;
+        if (!pathTerrainChanges.get() || mc.world == null || mc.player == null || mc.player != pathPlayer
+            || mc.world != pathWorld || !mc.player.isAlive()) return false;
         List<BlockPos> candidates = SurfaceDestinationSearch.find(mc.player.getBlockPos(), surfacePathRadius.get(), false,
             (x, z) -> mc.world.getChunkManager().isChunkLoaded(x >> 4, z >> 4),
             this::oceanBreachStandingY, this::validOceanBreachSite);
@@ -1226,7 +1089,7 @@ public class Tweaker extends MouseAwareModule {
             || !(chest ? enderChestPath.isBaritoneIdle() : surfacePath.isBaritoneIdle())) return false;
         if (chest) chestWaterSearchAttempted = true;
         else surfaceWaterSearchAttempted = true;
-        boolean allowBreak = pathTerrainChanges.get() && (!chest || enderChestTerrainChanges);
+        boolean allowBreak = routeTerrainChanges;
         WaterEscapeNavigator navigator = new WaterEscapeNavigator(this::isConnectedWaterCell,
             pos -> isConnectedWaterGoal(pos, allowBreak), excludedColumn);
         WaterEscapeNavigator.Result result = navigator.start(mc.player.getBlockPos());
@@ -1236,7 +1099,6 @@ public class Tweaker extends MouseAwareModule {
             return false;
         }
         waterSearchChest = chest;
-        waterSearchTerrainChanges = pathTerrainChanges.get();
         waterSearchAirWarned = false;
         if (!chest) surfaceWaterFallbackPending = false;
         if (result == WaterEscapeNavigator.Result.Arrived) {
@@ -1311,7 +1173,6 @@ public class Tweaker extends MouseAwareModule {
 
     private void startWaterAscent(boolean chest, BlockPos opening) {
         waterSearchChest = chest;
-        waterSearchTerrainChanges = pathTerrainChanges.get();
         waterSearchAirWarned = false;
         waterAscent = new OceanBreachAscent(mc.player.getY(), new Random());
         waterAscentAnchorX = mc.player.getX();
@@ -1362,14 +1223,12 @@ public class Tweaker extends MouseAwareModule {
 
     private boolean waterRecoveryConditionsValid(boolean chest) {
         return mc.world != null && mc.player != null
-            && mc.world == (chest ? enderChestPathWorld : surfacePathWorld)
-            && mc.player == (chest ? enderChestPathPlayer : surfacePathPlayer)
+            && mc.world == pathWorld
+            && mc.player == pathPlayer
             && mc.player.isAlive() && !mc.player.isInLava() && !mc.player.isGliding()
             && !mc.player.getAbilities().flying && !mc.player.hasVehicle()
             && mc.isWindowFocused() && mc.currentScreen == null && !oceanBreachManualMovement()
-            && pathTerrainChanges.get() == waterSearchTerrainChanges
-            && (!chest || (enderChestRecovery != null && enderChestTarget != null
-                && isEnderChestDestination(enderChestTarget) && enderChestTerrainChanges == waterSearchTerrainChanges))
+            && (!chest || (enderChestRecovery != null && hasEnderChestDestination()))
             && (chest ? enderChestPath.isBaritoneIdle() : surfacePath.isBaritoneIdle());
     }
 
@@ -1417,7 +1276,7 @@ public class Tweaker extends MouseAwareModule {
     private boolean startUnderwaterEscape(boolean chest) {
         if (mc.world == null || mc.player == null || mc.interactionManager == null
             || !mc.player.isSubmergedInWater() || !pathTerrainChanges.get()
-            || (chest ? chestEscapeAttempted || !enderChestTerrainChanges : surfaceEscapeAttempted)
+            || (chest ? chestEscapeAttempted || !routeTerrainChanges : surfaceEscapeAttempted)
             || !(chest ? enderChestPath.isBaritoneIdle() : surfacePath.isBaritoneIdle())) return false;
         BlockPos feet = mc.player.getBlockPos();
         if (!mc.world.getChunkManager().isChunkLoaded(feet.getX() >> 4, feet.getZ() >> 4)) return false;
@@ -1462,12 +1321,12 @@ public class Tweaker extends MouseAwareModule {
         boolean chest = underwaterEscapeChest;
         String label = chest ? "Ender Chest Path" : "Surface Path";
         if (mc.world == null || mc.player == null || mc.interactionManager == null
-            || mc.world != (chest ? enderChestPathWorld : surfacePathWorld)
-            || mc.player != (chest ? enderChestPathPlayer : surfacePathPlayer)
+            || mc.world != pathWorld
+            || mc.player != pathPlayer
             || !mc.player.isAlive() || !mc.player.isSubmergedInWater() || mc.player.isInLava()
             || mc.player.isGliding() || mc.player.getAbilities().flying || mc.player.hasVehicle()
             || !mc.isWindowFocused() || mc.currentScreen != null || !pathTerrainChanges.get()
-            || (chest && (!enderChestTerrainChanges || !isEnderChestDestination(enderChestTarget)))
+            || (chest && !hasEnderChestDestination())
             || !(chest ? enderChestPath.isBaritoneIdle() : surfacePath.isBaritoneIdle())
             || oceanBreachManualMovement()) {
             failUnderwaterEscape(label + " stopped: underwater escape conditions changed.");
@@ -1599,7 +1458,7 @@ public class Tweaker extends MouseAwareModule {
     private void tickOceanBreach() {
         if (!pathTerrainChanges.get()
             || mc.player == null || mc.world == null || mc.interactionManager == null
-            || mc.player != surfacePathPlayer || mc.world != surfacePathWorld || !mc.player.isAlive()
+            || mc.player != pathPlayer || mc.world != pathWorld || !mc.player.isAlive()
             || !mc.isWindowFocused() || mc.currentScreen != null || mc.player.hasVehicle()
             || mc.player.isInLava() || mc.player.getAbilities().flying
             || !surfacePath.isBaritoneIdle()) {
@@ -1808,7 +1667,7 @@ public class Tweaker extends MouseAwareModule {
 
     public Vec2f oceanBreachCenteringMovement() {
         if (!isActive() || oceanBreach == null || oceanBreach.phase() != OceanBreachSequence.Phase.Centering
-            || mc.player == null || mc.player != surfacePathPlayer || oceanBreachBlock == null) return null;
+            || mc.player == null || mc.player != pathPlayer || oceanBreachBlock == null) return null;
         return OceanBreachSequence.movement(oceanBreachBlock.getX() + 0.5 - mc.player.getX(),
             oceanBreachBlock.getZ() + 0.5 - mc.player.getZ(), mc.player.getYaw());
     }
@@ -1826,6 +1685,7 @@ public class Tweaker extends MouseAwareModule {
     }
 
     private boolean isCurrentSurfaceDestination(BlockPos pos) {
+        if (mc.world == null || mc.world != pathWorld || mc.player != pathPlayer) return false;
         if (surfaceBreachRouting) return validOceanBreachSite(pos);
         return surfacePathWater ? isWaterSurfaceDestination(pos)
             : isSurfaceDestination(pos) || isFallbackSurfaceDestination(pos) || isBroadSurfaceDestination(pos);
@@ -1923,7 +1783,7 @@ public class Tweaker extends MouseAwareModule {
             warning("Elytra takeoff requires an active world.");
             return false;
         }
-        if (waterNavigator != null || waterAscent != null || !underwaterEscapeBlocks.isEmpty() || oceanBreach != null || surfaceWaterHandoff || enderChestRecovery != null || (surfacePath != null && surfacePath.isActive()) || (enderChestPath != null && enderChestPath.isActive())) {
+        if (hasActivePath()) {
             warning("Elytra takeoff unavailable while a Tweaker path is active.");
             return false;
         }
@@ -2128,12 +1988,16 @@ public class Tweaker extends MouseAwareModule {
     }
 
     public boolean hasActivePathOrTakeoff() {
-        return isActive() && (takeoffSequence != null || waterNavigator != null || waterAscent != null
+        return isActive() && (takeoffSequence != null || hasActivePath());
+    }
+
+    private boolean hasActivePath() {
+        return waterNavigator != null || waterAscent != null
             || !underwaterEscapeBlocks.isEmpty() || oceanBreach != null || surfaceWaterHandoff
             || surfaceBreachRouting || surfaceFallbackPending || surfaceNormalFallbackPending
             || surfaceWaterFallbackPending || enderChestRecovery != null
             || (surfacePath != null && surfacePath.isActive())
-            || (enderChestPath != null && enderChestPath.isActive()));
+            || (enderChestPath != null && enderChestPath.isActive());
     }
 
     public boolean keepPortalScreenOpen() {
@@ -2144,8 +2008,7 @@ public class Tweaker extends MouseAwareModule {
         if (!isActive() || !safeWalk.get() || mc.player == null || mc.world == null
             || !mc.player.isOnGround() || mc.player.getAbilities().flying || mc.player.hasVehicle()
             || mc.player.isTouchingWater() || mc.player.isInLava()
-            || SafeWalkSupport.pausedForTweakerPath(waterNavigator != null || waterAscent != null || !underwaterEscapeBlocks.isEmpty() || oceanBreach != null || surfaceWaterHandoff || (surfacePath != null && surfacePath.isActive()),
-                enderChestRecovery != null || (enderChestPath != null && enderChestPath.isActive()))) return false;
+            || hasActivePath()) return false;
 
         return true;
     }
@@ -2226,9 +2089,9 @@ public class Tweaker extends MouseAwareModule {
         else if (!restorePhysicalState && binding.isPressed()) binding.setPressed(true);
     }
 
-    private boolean isPhysicallyPressed(KeyBinding binding) {
+    static boolean isPhysicallyPressed(KeyBinding binding) {
         InputUtil.Key key = MeteorCompat.boundKey(binding);
-        long window = mc.getWindow().getHandle();
+        long window = meteordevelopment.meteorclient.MeteorClient.mc.getWindow().getHandle();
         if (key.getCategory() == InputUtil.Type.KEYSYM && key.getCode() != GLFW.GLFW_KEY_UNKNOWN)
             return GLFW.glfwGetKey(window, key.getCode()) == GLFW.GLFW_PRESS;
         if (key.getCategory() == InputUtil.Type.MOUSE)

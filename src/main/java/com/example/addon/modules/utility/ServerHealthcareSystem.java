@@ -1,16 +1,17 @@
 package com.example.addon.modules.utility;
 
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.util.Set;
 
 import com.example.addon.Tim;
+import com.example.addon.utils.MinecraftCompat;
 
 import baritone.api.BaritoneAPI;
 import baritone.api.process.IBaritoneProcess;
 import baritone.api.process.PathingCommand;
 import baritone.api.process.PathingCommandType;
+import meteordevelopment.meteorclient.events.entity.player.FinishUsingItemEvent;
 import meteordevelopment.meteorclient.events.game.GameJoinedEvent;
+import meteordevelopment.meteorclient.events.game.GameLeftEvent;
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
@@ -32,6 +33,7 @@ import net.minecraft.block.BedBlock;
 import net.minecraft.block.BlockState;
 import net.minecraft.client.gui.screen.ChatScreen;
 import net.minecraft.client.gui.screen.DeathScreen;
+import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.component.type.AttributeModifiersComponent;
 import net.minecraft.component.type.FoodComponent;
@@ -40,7 +42,6 @@ import net.minecraft.enchantment.Enchantment;
 import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.effect.StatusEffects;
-import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
@@ -206,6 +207,7 @@ public class ServerHealthcareSystem extends Module {
     private final Setting<Boolean> autoEat = sgAutoEat.add(new BoolSetting.Builder()
         .name("auto-eat")
         .description("Automatically eats food when conditions are met.")
+        .onChanged(enabled -> { if (!enabled) stopEating(); })
         .defaultValue(true)
         .build()
     );
@@ -231,7 +233,7 @@ public class ServerHealthcareSystem extends Module {
 
     private final Setting<Integer> hungerLoss = sgAutoEat.add(new IntSetting.Builder()
         .name("hunger-loss")
-        .description("How many TOTAL hunger points must be lost to trigger eating.")
+        .description("Eat when this many hunger points are missing from the full 20.")
         .defaultValue(2)
         .min(1)
         .max(20)
@@ -242,7 +244,7 @@ public class ServerHealthcareSystem extends Module {
 
     private final Setting<Boolean> eatOnFire = sgAutoEat.add(new BoolSetting.Builder()
         .name("eat-on-fire")
-        .description("Eat gapples when on fire and taking damage to gain fire resistance.")
+        .description("Eat an enchanted golden apple after taking damage on fire if fire resistance is missing.")
         .defaultValue(true)
         .visible(autoEat::get)
         .build()
@@ -335,11 +337,11 @@ public class ServerHealthcareSystem extends Module {
     private int     eatHotbarSlot         = -1;
     private int     eatOriginalHotbarSlot = -1;
     private Item    eatTargetItem         = null;
-    private int     eatStartupTicks       = 0;
-    private int     eatTicksRemaining     = 0;
-    private float   lastHealth            = -1;
-    private int     highestHungerSeen     = -1;
-    private int     eatCooldownTimer      = 0;
+    private AutoEatCycle meal = new AutoEatCycle();
+    private ClientPlayerEntity eatPlayer;
+    private boolean holdingUse;
+    private float lastHealth = -1;
+
     private boolean tookDamageRecently    = false;
     private int     damageTimer           = 0;
     private int     moveWaitTicks         = 0;
@@ -354,10 +356,6 @@ public class ServerHealthcareSystem extends Module {
     private double  lastPlayerY         = Double.NaN;
     private boolean manualSwapRequested = false;
 
-    private static Method GET_SELECTED_SLOT_METHOD = null;
-    private static Field  SELECTED_SLOT_FIELD      = null;
-    private static boolean SLOT_REFLECTION_INIT    = false;
-
     public ServerHealthcareSystem() {
         super(Tim.CATEGORY, "server-healthcare-system",
             "SHS — Manages health, safety, tracking, and server monitoring.");
@@ -371,7 +369,6 @@ public class ServerHealthcareSystem extends Module {
     public void onActivate() {
         if (mc.player != null) {
             lastHealth = mc.player.getHealth();
-            highestHungerSeen = mc.player.getHungerManager().getFoodLevel();
             lastPlayerY = mc.player.getY();
         }
         resetState();
@@ -381,7 +378,6 @@ public class ServerHealthcareSystem extends Module {
     public void onDeactivate() {
         stopEating();
         lastHealth = -1;
-        highestHungerSeen = -1;
         if (bedOriginalHotbarSlot != -1) {
             InvUtils.swap(bedOriginalHotbarSlot, false);
         }
@@ -392,7 +388,6 @@ public class ServerHealthcareSystem extends Module {
     private void onGameJoined(GameJoinedEvent event) {
         if (mc.player != null) {
             lastHealth = mc.player.getHealth();
-            highestHungerSeen = mc.player.getHungerManager().getFoodLevel();
             lastPlayerY = mc.player.getY();
         }
         resetState();
@@ -401,66 +396,24 @@ public class ServerHealthcareSystem extends Module {
 
     public boolean isAutoTotemEnabled() { return isActive() && autoTotem.get(); }
     public void setAutoTotem(boolean enabled) { autoTotem.set(enabled); }
-    public boolean isEating() { return isEating || moveWaitTicks > 0; }
+    public boolean isEating() { return eatPlayer != null; }
 
     private int getSelectedSlot() {
-        if (mc.player == null) return 0;
-        PlayerInventory inv = mc.player.getInventory();
-
-        if (!SLOT_REFLECTION_INIT) {
-            SLOT_REFLECTION_INIT = true;
-            try {
-                GET_SELECTED_SLOT_METHOD = PlayerInventory.class.getMethod("getSelectedSlot");
-            } catch (NoSuchMethodException e1) {
-                try {
-                    GET_SELECTED_SLOT_METHOD = PlayerInventory.class.getMethod("method_67532");
-                } catch (NoSuchMethodException ignored) {}
-            }
-
-            if (GET_SELECTED_SLOT_METHOD == null) {
-                for (String fieldName : new String[]{"selectedSlot", "field_7545"}) {
-                    try {
-                        Field f = PlayerInventory.class.getDeclaredField(fieldName);
-                        f.setAccessible(true);
-                        SELECTED_SLOT_FIELD = f;
-                        break;
-                    } catch (NoSuchFieldException ignored) {}
-                }
-            }
-        }
-
-        try {
-            if (GET_SELECTED_SLOT_METHOD != null) {
-                return (int) GET_SELECTED_SLOT_METHOD.invoke(inv);
-            } else if (SELECTED_SLOT_FIELD != null) {
-                return SELECTED_SLOT_FIELD.getInt(inv);
-            }
-        } catch (Exception ignored) {}
-
-        return 0;
-    }
-
-    private void selectHotbarSlot(int slot) {
-        if (mc.player == null || slot < 0 || slot > 8) return;
-        if (getSelectedSlot() != slot) {
-            InvUtils.swap(slot, false);
-        }
+        return MinecraftCompat.selectedSlot(mc.player.getInventory());
     }
 
     private void resetState() {
+        stopEating();
+        meal = new AutoEatCycle();
         isEating              = false;
         ateForFire            = false;
         tookDamageWhileOnFire = false;
         eatHotbarSlot         = -1;
         eatOriginalHotbarSlot = -1;
         eatTargetItem         = null;
-        eatStartupTicks       = 0;
-        eatTicksRemaining     = 0;
-        eatCooldownTimer      = 0;
         tookDamageRecently    = false;
         damageTimer           = 0;
         bedOriginalHotbarSlot = -1;
-        highestHungerSeen     = -1;
         moveWaitTicks         = 0;
 
         lastSwapTime        = 0;
@@ -470,44 +423,78 @@ public class ServerHealthcareSystem extends Module {
         manualSwapRequested = false;
     }
 
-    private void stopEating() {
-        mc.options.useKey.setPressed(false);
-        if (mc.interactionManager != null && mc.player != null && mc.player.isUsingItem()) {
-            mc.interactionManager.stopUsingItem(mc.player);
-        }
-        isEating              = false;
-        eatHotbarSlot         = -1;
-        eatOriginalHotbarSlot = -1;
-        eatTargetItem         = null;
-        eatStartupTicks       = 0;
-        eatTicksRemaining     = 0;
-        moveWaitTicks         = 0;
+    @EventHandler
+    private void onGameLeft(GameLeftEvent event) {
+        stopEating();
     }
 
-    private void finishEating() {
-        mc.options.useKey.setPressed(false);
-        if (mc.interactionManager != null && mc.player != null && mc.player.isUsingItem()) {
+    private boolean usingTarget() {
+        return mc.player != null && mc.player == eatPlayer && mc.player.isUsingItem()
+            && mc.player.getActiveHand() == Hand.MAIN_HAND && mc.player.getActiveItem().isOf(eatTargetItem);
+    }
+
+    private void releaseUse() {
+        if (!holdingUse) return;
+        holdingUse = false;
+        boolean manual = Tweaker.isPhysicallyPressed(mc.options.useKey);
+        mc.options.useKey.setPressed(manual);
+        if (!manual && mc.interactionManager != null && usingTarget()) {
             mc.interactionManager.stopUsingItem(mc.player);
         }
+    }
 
-        if (swapBack.get() && eatOriginalHotbarSlot != -1 && eatOriginalHotbarSlot != eatHotbarSlot) {
+    @EventHandler
+    private void onMealFinished(FinishUsingItemEvent event) {
+        if (!holdingUse || !usingTarget() || !event.itemStack.isOf(eatTargetItem)) return;
+        meal.consumed();
+        // The event fires before vanilla writes the remaining stack back into the hand.
+        holdingUse = false;
+        mc.options.useKey.setPressed(Tweaker.isPhysicallyPressed(mc.options.useKey));
+    }
+
+    private void stopEating() {
+        if (!isEating()) return;
+        releaseUse();
+        if (isEating && mc.player != null && mc.player == eatPlayer && mc.interactionManager != null
+            && swapBack.get() && getSelectedSlot() == eatHotbarSlot && eatOriginalHotbarSlot != eatHotbarSlot
+            && !mc.player.isUsingItem() && !mc.options.useKey.isPressed()) {
             InvUtils.swap(eatOriginalHotbarSlot, false);
         }
-
-        isEating              = false;
-        eatHotbarSlot         = -1;
+        if (meal.end(eatCooldown.get()) && mc.player != null && mc.player.isOnFire()) {
+            ateForFire = true;
+            tookDamageWhileOnFire = false;
+        }
+        isEating = false;
+        moveWaitTicks = 0;
+        eatPlayer = null;
+        eatTargetItem = null;
         eatOriginalHotbarSlot = -1;
-        eatTargetItem         = null;
-        eatStartupTicks       = 0;
-        eatTicksRemaining     = 0;
-        eatCooldownTimer      = eatCooldown.get();
-        highestHungerSeen     = -1;
+        eatHotbarSlot = -1;
+    }
+
+    private boolean canEat(ItemStack stack) {
+        var food = stack.get(DataComponentTypes.FOOD);
+        return food != null && (food.canAlwaysEat() || mc.player.getHungerManager().getFoodLevel() < 20);
     }
 
     private void startEatingItem() {
-        if (mc.player == null || mc.interactionManager == null) return;
-        mc.options.useKey.setPressed(true);
+        ItemStack stack = mc.player.getInventory().getStack(eatHotbarSlot);
+        if (!stack.isOf(eatTargetItem) || !canEat(stack) || getSelectedSlot() != eatOriginalHotbarSlot
+            || mc.player.isUsingItem() || mc.options.useKey.isPressed()) {
+            stopEating();
+            return;
+        }
+        if (eatHotbarSlot != eatOriginalHotbarSlot) InvUtils.swap(eatHotbarSlot, false);
+        isEating = true;
+        moveWaitTicks = 0;
+        meal.start(stack.getItem().getMaxUseTime(stack, mc.player), stack.isOf(Items.ENCHANTED_GOLDEN_APPLE) && mc.player.isOnFire());
         mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
+        if (!usingTarget()) {
+            stopEating();
+            return;
+        }
+        holdingUse = true;
+        mc.options.useKey.setPressed(true);
     }
 
     private boolean isDisallowedScreenOpen() {
@@ -516,22 +503,24 @@ public class ServerHealthcareSystem extends Module {
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
-        if (mc.player == null || mc.world == null) return;
+        if (mc.player == null || mc.world == null) {
+            stopEating();
+            return;
+        }
 
+        tickHealthTracking();
         switch (mode.get()) {
             case Default -> {
                 tickAutoTotem();
                 tickAutoArmor();
                 tickSmartChestplate();
                 tickAutoEat();
-                tickHealthTracking();
                 tickAutoRespawn();
             }
             case QuickRespawn -> {
                 tickAutoRespawn();
                 tickQuickRespawnMode();
                 tickAutoEat();
-                tickHealthTracking();
             }
         }
     }
@@ -765,120 +754,49 @@ public class ServerHealthcareSystem extends Module {
     }
 
     private void tickAutoEat() {
-        if (!autoEat.get()) return;
-
-        if (isDisallowedScreenOpen()) {
-            if (isEating || moveWaitTicks > 0) finishEating();
+        if (!autoEat.get() || mc.interactionManager == null || !mc.player.isAlive() || isDisallowedScreenOpen()
+            || (isEating() && mc.player != eatPlayer)) {
+            stopEating();
             return;
         }
-
-        if (eatCooldownTimer > 0) {
-            eatCooldownTimer--;
+        if (isEating) {
+            if (!meal.keepUsing(usingTarget() && getSelectedSlot() == eatHotbarSlot && mc.options.useKey.isPressed())) {
+                stopEating();
+            }
             return;
         }
-
         if (moveWaitTicks > 0) {
-            moveWaitTicks--;
-            if (moveWaitTicks == 0) {
-                ItemStack hotbarStack = mc.player.getInventory().getStack(eatHotbarSlot);
-                if (eatTargetItem != null && hotbarStack.isOf(eatTargetItem)) {
-                    selectHotbarSlot(eatHotbarSlot);
-                    eatTicksRemaining = hotbarStack.getItem().getMaxUseTime(hotbarStack, mc.player);
-                    eatStartupTicks = 3;
-                    startEatingItem();
-                    isEating = true;
-                } else {
-                    stopEating();
-                }
-            }
+            if (--moveWaitTicks == 0) startEatingItem();
             return;
         }
+        if (!meal.ready() || mc.player.isUsingItem() || mc.options.useKey.isPressed()) return;
 
-        if (!isEating) {
-            boolean needsHealth = healthThreshold.get() > 0 && mc.player.getHealth() <= healthThreshold.get();
+        boolean health = healthThreshold.get() > 0 && mc.player.getHealth() <= healthThreshold.get();
+        boolean hunger = AutoEatCycle.hungry(mc.player.getHungerManager().getFoodLevel(), hungerLoss.get());
+        boolean fire = eatOnFire.get() && mc.player.isOnFire() && tookDamageWhileOnFire && !ateForFire
+            && !mc.player.hasStatusEffect(StatusEffects.FIRE_RESISTANCE);
+        if (fire && !health && findBestEnchantedGapple() == -1) fire = false;
+        boolean emergency = health || fire;
+        if (!emergency && (!hunger || (pauseInCombat.get() && tookDamageRecently))) return;
 
-            int currentHunger = mc.player.getHungerManager().getFoodLevel();
+        int foodSlot = findBestFood(emergency);
+        if (foodSlot == -1) return;
+        ItemStack stack = mc.player.getInventory().getStack(foodSlot);
+        if (!canEat(stack)) return;
+        if (skipIfRegen.get() && !emergency && (stack.isOf(Items.GOLDEN_APPLE) || stack.isOf(Items.ENCHANTED_GOLDEN_APPLE))
+            && mc.player.hasStatusEffect(StatusEffects.REGENERATION)) return;
 
-            if (highestHungerSeen == -1 || currentHunger > highestHungerSeen) {
-                highestHungerSeen = currentHunger;
-            }
-
-            boolean needsHunger = highestHungerSeen != -1 && (highestHungerSeen - currentHunger) >= hungerLoss.get();
-
-            boolean needsFireEat = eatOnFire.get() && mc.player.isOnFire() && tookDamageWhileOnFire && !ateForFire;
-            boolean isHealthEmergency = needsHealth || needsFireEat;
-
-            if (pauseInCombat.get() && tookDamageRecently && !isHealthEmergency) {
-                return;
-            }
-
-            if (!needsHealth && !needsHunger && !needsFireEat) return;
-
-            int foodSlot = findBestFood(isHealthEmergency);
-            if (foodSlot == -1) return;
-
-            ItemStack foodStack = mc.player.getInventory().getStack(foodSlot);
-            eatTargetItem = foodStack.getItem();
-
-            if (skipIfRegen.get() && !isHealthEmergency && (foodStack.isOf(Items.GOLDEN_APPLE) || foodStack.isOf(Items.ENCHANTED_GOLDEN_APPLE))) {
-                if (mc.player.hasStatusEffect(StatusEffects.REGENERATION)) {
-                    return;
-                }
-            }
-
-            eatOriginalHotbarSlot = getSelectedSlot();
-
-            if (foodSlot < 9) {
-                eatHotbarSlot = foodSlot;
-                selectHotbarSlot(eatHotbarSlot);
-                eatTicksRemaining = foodStack.getItem().getMaxUseTime(foodStack, mc.player);
-                eatStartupTicks = 3;
-                startEatingItem();
-                isEating = true;
-            } else {
-                eatHotbarSlot = findEmptyHotbarSlot();
-                if (eatHotbarSlot == -1) eatHotbarSlot = eatOriginalHotbarSlot;
-                InvUtils.move().from(foodSlot).toHotbar(eatHotbarSlot);
-                moveWaitTicks = 2;
-            }
-
-            if (needsFireEat) {
-                ateForFire            = true;
-                tookDamageWhileOnFire = false;
-            }
-
+        eatPlayer = mc.player;
+        eatTargetItem = stack.getItem();
+        eatOriginalHotbarSlot = getSelectedSlot();
+        if (foodSlot < 9) {
+            eatHotbarSlot = foodSlot;
+            startEatingItem();
         } else {
-            selectHotbarSlot(eatHotbarSlot);
-            mc.options.useKey.setPressed(true);
-
-            if (eatStartupTicks > 0) {
-                eatStartupTicks--;
-                if (!mc.player.isUsingItem()) {
-                    startEatingItem();
-                }
-                if (eatTicksRemaining > 0) eatTicksRemaining--;
-                return;
-            }
-
-            ItemStack hotbarStack = mc.player.getInventory().getStack(eatHotbarSlot);
-            boolean hotbarHasFood = eatTargetItem != null && hotbarStack.isOf(eatTargetItem);
-
-            if (!hotbarHasFood) {
-                finishEating();
-                return;
-            }
-
-            if (!mc.player.isUsingItem()) {
-                startEatingItem();
-                eatTicksRemaining = hotbarStack.getItem().getMaxUseTime(hotbarStack, mc.player);
-                return;
-            }
-
-            if (eatTicksRemaining > 0) {
-                eatTicksRemaining--;
-            } else {
-                finishEating();
-            }
+            eatHotbarSlot = findEmptyHotbarSlot();
+            if (eatHotbarSlot == -1) eatHotbarSlot = eatOriginalHotbarSlot;
+            InvUtils.move().from(foodSlot).toHotbar(eatHotbarSlot);
+            moveWaitTicks = 2;
         }
     }
 
@@ -1145,8 +1063,13 @@ public class ServerHealthcareSystem extends Module {
         }
 
         @Override
+        public double priority() {
+            return DEFAULT_PRIORITY + 1;
+        }
+
+        @Override
         public boolean isTemporary() {
-            return false;
+            return true;
         }
 
         @Override

@@ -19,9 +19,9 @@ public final class SurfaceDestinationSearch {
     private SurfaceDestinationSearch() {
     }
 
-    public static BlockPos nearestEnderChest(ClientWorld world, BlockPos origin, int radius) {
-        double closest = (double) radius * radius;
-        BlockPos nearest = null;
+    public static List<BlockPos> enderChests(ClientWorld world, BlockPos origin, int radius) {
+        double radiusSquared = (double) radius * radius;
+        List<BlockPos> matches = new ArrayList<>();
         for (int x = (origin.getX() - radius) >> 4; x <= (origin.getX() + radius) >> 4; x++) {
             for (int z = (origin.getZ() - radius) >> 4; z <= (origin.getZ() + radius) >> 4; z++) {
                 WorldChunk chunk = world.getChunkManager().getWorldChunk(x, z);
@@ -30,14 +30,14 @@ public final class SurfaceDestinationSearch {
                     if (!(blockEntity instanceof EnderChestBlockEntity)) continue;
                     BlockPos pos = blockEntity.getPos();
                     double distance = pos.getSquaredDistance(origin);
-                    if (distance <= closest && world.getBlockState(pos).isOf(Blocks.ENDER_CHEST)) {
-                        nearest = pos.toImmutable();
-                        closest = distance;
+                    if (distance <= radiusSquared && world.getBlockState(pos).isOf(Blocks.ENDER_CHEST)) {
+                        matches.add(pos.toImmutable());
                     }
                 }
             }
         }
-        return nearest;
+        matches.sort(Comparator.comparingDouble(pos -> pos.getSquaredDistance(origin)));
+        return matches.stream().limit(16).toList();
     }
 
     public static int belowCanopy(int topY, IntPredicate passThrough) {

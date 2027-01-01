@@ -1,14 +1,14 @@
 package com.example.addon.modules.exploration;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
-import com.example.addon.Tim;
+import com.example.addon.modules.exploration.LandmarkAssistant.Kind;
+import static meteordevelopment.meteorclient.MeteorClient.mc;
 import com.example.addon.utils.StorageHighlights;
 import com.example.addon.hud.ChambersAssistantHud;
 import com.example.addon.utils.GlowingRegistry;
@@ -24,12 +24,10 @@ import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.ItemListSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
-import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.player.FindItemResult;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
-import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
@@ -49,13 +47,11 @@ import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.decoration.ItemFrameEntity;
 import net.minecraft.entity.effect.StatusEffects;
 import net.minecraft.entity.mob.BreezeEntity;
-import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.entity.projectile.WindChargeEntity;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
-import net.minecraft.network.DisconnectionInfo;
 import net.minecraft.registry.Registries;
 import net.minecraft.screen.slot.Slot;
 import net.minecraft.sound.SoundEvent;
@@ -70,9 +66,8 @@ import net.minecraft.util.math.Box;
 import net.minecraft.util.math.ChunkPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
-import net.minecraft.world.chunk.WorldChunk;
 
-public class ChambersAssistant extends Module {
+public final class ChambersAssistant extends LandmarkTracker {
 
     public enum TargetType {
         TRIAL_SPAWNER,
@@ -88,12 +83,6 @@ public class ChambersAssistant extends Module {
         CONTAINER
     }
 
-    public enum RenderMode {
-        GLOW,
-        SPECTRAL,
-        PULSE
-    }
-
     public enum AlertSound {
         DRAGON_GROWL("Dragon Growl"),
         LEVEL_UP("Level Up"),
@@ -106,32 +95,21 @@ public class ChambersAssistant extends Module {
         @Override public String toString() { return displayName; }
     }
 
-    private static final int DIMENSION_CHANGE_COOLDOWN_TICKS = 40;
-    private static final int INTERACT_TIMEOUT_TICKS = 20;
-
     private final Map<BlockPos, TargetType> targets = new ConcurrentHashMap<>();
-    private final Set<ChunkPos> scannedChunks = new HashSet<>();
-    private final Set<BlockPos> checkedContainers = new HashSet<>();
     private final Set<BlockPos> notifiedPots = new HashSet<>();
     private final Set<BlockPos> notifiedActiveOminousSpawners = new HashSet<>();
-    
+
     private final List<BreezeEntity> breezeTargets = new ArrayList<>();
     private final List<WindChargeEntity> windChargeTargets = new ArrayList<>();
     private final List<ItemFrameEntity> itemFrameTargets = new ArrayList<>();
     private final List<ItemEntity> trialItemTargets = new ArrayList<>();
-    
+
     private final Set<Integer> notifiedBreezes = new HashSet<>();
     private final Set<Integer> notifiedDroppedRewards = new HashSet<>();
     private int omenWarnTimer = 0;
 
-    private boolean wasAutoOpened = false;
-    private int interactTimeoutTimer = 0;
-
     private int previousDrinkSlot = -1;
     private boolean hasAlertedForCurrentScreen = false;
-
-    private String lastDimension = "";
-    private int dimensionChangeCooldown = 0;
 
     // SSVH Automation State
     private BlockPos pendingVaultPos = null;
@@ -145,164 +123,163 @@ public class ChambersAssistant extends Module {
         return Registries.ITEM.containsId(id) ? Registries.ITEM.get(id) : null;
     }
 
-    private final SettingGroup sgGeneral = settings.getDefaultGroup();
-    private final SettingGroup sgBlocks = settings.createGroup("Targets - Chambers");
-    private final SettingGroup sgEntities = settings.createGroup("Targets - Entities");
-    private final SettingGroup sgAutomation = settings.createGroup("Automation");
-    private final SettingGroup sgSafety = settings.createGroup("Safety");
+    private final SettingGroup sgGeneral = group("General");
+    private final SettingGroup sgBlocks = group("Targets - Chambers");
+    private final SettingGroup sgEntities = group("Targets - Entities");
+    private final SettingGroup sgAutomation = group("Automation");
 
     private final Setting<Integer> range = sgGeneral.add(new IntSetting.Builder()
-        .name("range")
+        .name(kind.id + "-range")
         .description("Detection range in chunks.")
         .defaultValue(16).min(1).max(128).sliderMin(1).sliderMax(64)
-        .build()
+        .visible(this::local).build()
     );
 
     private final Setting<Integer> chamberYLevel = sgGeneral.add(new IntSetting.Builder()
-        .name("chamber-y-level")
+        .name(kind.id + "-chamber-y-level")
         .description("Maximum Y level to scan. Trial Chambers can generate up to around Y = 40.")
         .defaultValue(40).min(-64).max(320).sliderMin(-64).sliderMax(100)
         .onChanged(v -> {
-            scannedChunks.clear();
+            visited.clear();
             targets.entrySet().removeIf(entry -> entry.getKey().getY() > v);
         })
-        .build()
+        .visible(this::editing).build()
     );
 
     private final Setting<RenderMode> renderMode = sgGeneral.add(new EnumSetting.Builder<RenderMode>()
-        .name("render-mode")
+        .name(kind.id + "-render-mode")
         .description("GLOW = layered bloom boxes. SPECTRAL = outline shader. PULSE = fading highlight.")
         .defaultValue(RenderMode.GLOW)
-        .build()
+        .visible(this::local).build()
     );
 
     private final Setting<Integer> beamWidth = sgGeneral.add(new IntSetting.Builder()
-        .name("beam-width")
+        .name(kind.id + "-beam-width")
         .description("Width of the beams for entities and anomalies.")
         .defaultValue(15).min(5).max(50)
-        .build()
+        .visible(this::editing).build()
     );
 
     private final Setting<Integer> glowLayers = sgGeneral.add(new IntSetting.Builder()
-        .name("glow-layers").description("Number of bloom layers rendered around each target.")
+        .name(kind.id + "-glow-layers").description("Number of bloom layers rendered around each target.")
         .defaultValue(4).min(1).sliderMax(8)
-        .visible(() -> renderMode.get() == RenderMode.GLOW || renderMode.get() == RenderMode.PULSE)
+        .visible(() -> editing() && (effective(renderMode, owner.render) == RenderMode.GLOW || effective(renderMode, owner.render) == RenderMode.PULSE))
         .build()
     );
 
     private final Setting<Double> glowSpread = sgGeneral.add(new DoubleSetting.Builder()
-        .name("glow-spread").description("How far each bloom layer expands outward (in blocks).")
+        .name(kind.id + "-glow-spread").description("How far each bloom layer expands outward (in blocks).")
         .defaultValue(0.04).min(0.01).sliderMax(0.15)
-        .visible(() -> renderMode.get() == RenderMode.GLOW || renderMode.get() == RenderMode.PULSE)
+        .visible(() -> editing() && (effective(renderMode, owner.render) == RenderMode.GLOW || effective(renderMode, owner.render) == RenderMode.PULSE))
         .build()
     );
 
     private final Setting<Integer> glowBaseAlpha = sgGeneral.add(new IntSetting.Builder()
-        .name("glow-base-alpha").description("Alpha of the innermost glow layer (0-255).")
+        .name(kind.id + "-glow-base-alpha").description("Alpha of the innermost glow layer (0-255).")
         .defaultValue(60).min(10).sliderMax(150)
-        .visible(() -> renderMode.get() == RenderMode.GLOW)
+        .visible(() -> editing() && (effective(renderMode, owner.render) == RenderMode.GLOW))
         .build()
     );
 
     private final Setting<Integer> spectralBlockFillAlpha = sgGeneral.add(new IntSetting.Builder()
-        .name("spectral-block-fill-alpha")
+        .name(kind.id + "-spectral-block-fill-alpha")
         .description("Fill alpha for block targets in SPECTRAL mode (0 = invisible, 30 = subtle).")
         .defaultValue(30).min(0).max(120).sliderMax(80)
-        .visible(() -> renderMode.get() == RenderMode.SPECTRAL)
+        .visible(() -> editing() && (effective(renderMode, owner.render) == RenderMode.SPECTRAL))
         .build()
     );
 
     private final Setting<Double> pulseSpeed = sgGeneral.add(new DoubleSetting.Builder()
-        .name("pulse-speed")
+        .name(kind.id + "-pulse-speed")
         .description("Pulse cycle speed. 1.0 = one full fade in/out per second.")
         .defaultValue(1.0).min(0.1).max(5.0).sliderMax(3.0)
-        .visible(() -> renderMode.get() == RenderMode.PULSE).build()
+        .visible(() -> editing() && (effective(renderMode, owner.render) == RenderMode.PULSE)).build()
     );
 
     private final Setting<Integer> pulseMinAlpha = sgGeneral.add(new IntSetting.Builder()
-        .name("pulse-min-alpha")
+        .name(kind.id + "-pulse-min-alpha")
         .description("Lowest alpha reached during the pulse (0 = invisible).")
         .defaultValue(15).min(0).max(255).sliderMax(100)
-        .visible(() -> renderMode.get() == RenderMode.PULSE).build()
+        .visible(() -> editing() && (effective(renderMode, owner.render) == RenderMode.PULSE)).build()
     );
 
     private final Setting<Integer> pulseMaxAlpha = sgGeneral.add(new IntSetting.Builder()
-        .name("pulse-max-alpha")
+        .name(kind.id + "-pulse-max-alpha")
         .description("Peak alpha reached during the pulse.")
         .defaultValue(220).min(15).max(255).sliderMax(255)
-        .visible(() -> renderMode.get() == RenderMode.PULSE).build()
+        .visible(() -> editing() && (effective(renderMode, owner.render) == RenderMode.PULSE)).build()
     );
 
     private final Setting<Boolean> trackSpawners = sgBlocks.add(new BoolSetting.Builder()
-        .name("track-spawners").description("Highlight Trial Spawners (normal and ominous).").defaultValue(true)
-        .build()
+        .name(kind.id + "-track-spawners").description("Highlight Trial Spawners (normal and ominous).").defaultValue(true)
+        .visible(this::editing).build()
     );
 
     private final Setting<SettingColor> spawnerColor = sgBlocks.add(new ColorSetting.Builder()
-        .name("spawner-color").description("Color for idle Trial Spawners.").defaultValue(new SettingColor(255, 255, 255, 255))
-        .visible(trackSpawners::get).build()
+        .name(kind.id + "-spawner-color").description("Color for idle Trial Spawners.").defaultValue(new SettingColor(255, 255, 255, 255))
+        .visible(() -> editing() && (trackSpawners.get())).build()
     );
 
     private final Setting<SettingColor> activeSpawnerColor = sgBlocks.add(new ColorSetting.Builder()
-        .name("active-spawner-color").description("Color for Trial Spawners that are currently active.")
+        .name(kind.id + "-active-spawner-color").description("Color for Trial Spawners that are currently active.")
         .defaultValue(new SettingColor(255, 0, 0, 255))
-        .visible(trackSpawners::get).build()
+        .visible(() -> editing() && (trackSpawners.get())).build()
     );
 
     private final Setting<SettingColor> ejectingSpawnerColor = sgBlocks.add(new ColorSetting.Builder()
-        .name("ejecting-spawner-color").description("Color for Trial Spawners that are ejecting rewards.")
+        .name(kind.id + "-ejecting-spawner-color").description("Color for Trial Spawners that are ejecting rewards.")
         .defaultValue(new SettingColor(0, 255, 0, 255))
-        .visible(trackSpawners::get).build()
+        .visible(() -> editing() && (trackSpawners.get())).build()
     );
 
     private final Setting<SettingColor> ominousSpawnerColor = sgBlocks.add(new ColorSetting.Builder()
-        .name("ominous-spawner-color").description("Color for idle Ominous Spawners.").defaultValue(new SettingColor(0, 180, 255, 255))
-        .visible(trackSpawners::get).build()
+        .name(kind.id + "-ominous-spawner-color").description("Color for idle Ominous Spawners.").defaultValue(new SettingColor(0, 180, 255, 255))
+        .visible(() -> editing() && (trackSpawners.get())).build()
     );
 
     private final Setting<SettingColor> activeOminousSpawnerColor = sgBlocks.add(new ColorSetting.Builder()
-        .name("active-ominous-spawner-color").description("Color for Ominous Spawners that are currently active.")
+        .name(kind.id + "-active-ominous-spawner-color").description("Color for Ominous Spawners that are currently active.")
         .defaultValue(new SettingColor(180, 0, 0, 255))
-        .visible(trackSpawners::get).build()
+        .visible(() -> editing() && (trackSpawners.get())).build()
     );
 
     private final Setting<Boolean> trackVaults = sgBlocks.add(new BoolSetting.Builder()
-        .name("track-vaults").description("Highlight Vaults (normal and ominous).").defaultValue(true)
-        .build()
+        .name(kind.id + "-track-vaults").description("Highlight Vaults (normal and ominous).").defaultValue(true)
+        .visible(this::editing).build()
     );
 
     private final Setting<SettingColor> vaultColor = sgBlocks.add(new ColorSetting.Builder()
-        .name("vault-color").description("Color for active/unlooted vaults.").defaultValue(new SettingColor(255, 215, 0, 255))
-        .visible(trackVaults::get).build()
+        .name(kind.id + "-vault-color").description("Color for active/unlooted vaults.").defaultValue(new SettingColor(255, 215, 0, 255))
+        .visible(() -> editing() && (trackVaults.get())).build()
     );
 
     private final Setting<SettingColor> ejectingVaultColor = sgBlocks.add(new ColorSetting.Builder()
-        .name("ejecting-vault-color").description("Color for vaults that are currently ejecting loot.")
+        .name(kind.id + "-ejecting-vault-color").description("Color for vaults that are currently ejecting loot.")
         .defaultValue(new SettingColor(0, 255, 0, 255))
-        .visible(trackVaults::get).build()
+        .visible(() -> editing() && (trackVaults.get())).build()
     );
 
     private final Setting<SettingColor> ominousVaultColor = sgBlocks.add(new ColorSetting.Builder()
-        .name("ominous-vault-color").description("Color for Ominous Vaults.").defaultValue(new SettingColor(180, 0, 255, 255))
-        .visible(trackVaults::get).build()
+        .name(kind.id + "-ominous-vault-color").description("Color for Ominous Vaults.").defaultValue(new SettingColor(180, 0, 255, 255))
+        .visible(() -> editing() && (trackVaults.get())).build()
     );
 
     private final Setting<Boolean> trackContainers = sgBlocks.add(new BoolSetting.Builder()
-        .name("track-containers").description("Highlight standard chests, barrels, and dispensers.").defaultValue(true)
-        .build()
+        .name(kind.id + "-track-containers").description("Highlight standard chests, barrels, and dispensers.").defaultValue(true)
+        .visible(this::editing).build()
     );
 
     private final Setting<SettingColor> containerColor = sgBlocks.add(new ColorSetting.Builder()
-        .name("container-color").description("Color for standard chests, barrels, and dispensers.")
+        .name(kind.id + "-container-color").description("Color for standard chests, barrels, and dispensers.")
         .defaultValue(new SettingColor(0, 0, 255, 255))
-        .visible(trackContainers::get).build()
+        .visible(() -> editing() && (trackContainers.get())).build()
     );
 
     private final Setting<List<Item>> containerWhitelist = sgBlocks.add(new ItemListSetting.Builder()
-        .name("container-whitelist")
+        .name(kind.id + "-container-whitelist")
         .description("Items to alert you about when opening Chests/Barrels/Dispensers.")
         .defaultValue(List.of(
-            Items.NETHERITE_BLOCK, Items.NETHERITE_INGOT, Items.DIAMOND, 
+            Items.NETHERITE_BLOCK, Items.NETHERITE_INGOT, Items.DIAMOND,
             Items.DIAMOND_SWORD, Items.DIAMOND_PICKAXE, Items.DIAMOND_AXE, Items.DIAMOND_SHOVEL, Items.DIAMOND_HOE,
             Items.DIAMOND_HELMET, Items.DIAMOND_CHESTPLATE, Items.DIAMOND_LEGGINGS, Items.DIAMOND_BOOTS,
             Items.ENDER_CHEST, Items.ENCHANTED_GOLDEN_APPLE, Items.ELYTRA, Items.MACE, Items.OMINOUS_BOTTLE,
@@ -321,11 +298,11 @@ public class ChambersAssistant extends Module {
             Items.EYE_ARMOR_TRIM_SMITHING_TEMPLATE, Items.RIB_ARMOR_TRIM_SMITHING_TEMPLATE, Items.SNOUT_ARMOR_TRIM_SMITHING_TEMPLATE,
             Items.TIDE_ARMOR_TRIM_SMITHING_TEMPLATE, Items.BOLT_ARMOR_TRIM_SMITHING_TEMPLATE, Items.FLOW_ARMOR_TRIM_SMITHING_TEMPLATE
         ))
-        .build()
+        .visible(this::editing).build()
     );
 
     private final Setting<List<Item>> potWhitelist = sgBlocks.add(new ItemListSetting.Builder()
-        .name("pot-whitelist")
+        .name(kind.id + "-pot-whitelist")
         .description("Items to search for inside Decorated Pots.")
         .defaultValue(List.of(
             Items.DIAMOND, Items.EMERALD, Items.ENCHANTED_GOLDEN_APPLE, Items.GOLDEN_APPLE,
@@ -335,148 +312,133 @@ public class ChambersAssistant extends Module {
             Items.BOLT_ARMOR_TRIM_SMITHING_TEMPLATE, Items.FLOW_ARMOR_TRIM_SMITHING_TEMPLATE,
             Items.ENDER_CHEST
         ))
-        .build()
+        .visible(this::editing).build()
     );
 
     private final Setting<SettingColor> lootPotColor = sgBlocks.add(new ColorSetting.Builder()
-        .name("loot-pot-color")
+        .name(kind.id + "-loot-pot-color")
         .description("Color for pots containing whitelisted items.")
         .defaultValue(new SettingColor(0, 255, 255, 255))
-        .build()
+        .visible(this::editing).build()
     );
 
     private final Setting<Boolean> trackBreezes = sgEntities.add(new BoolSetting.Builder()
-        .name("track-breezes").description("Highlights Breezes and Wind Charge projectiles.").defaultValue(true)
-        .build()
+        .name(kind.id + "-track-breezes").description("Highlights Breezes and Wind Charge projectiles.").defaultValue(true)
+        .visible(this::editing).build()
     );
 
     private final Setting<SettingColor> breezeColor = sgEntities.add(new ColorSetting.Builder()
-        .name("breeze-color").description("Color for Breezes and Wind Charges.").defaultValue(new SettingColor(255, 255, 255, 255))
-        .visible(trackBreezes::get).build()
+        .name(kind.id + "-breeze-color").description("Color for Breezes and Wind Charges.").defaultValue(new SettingColor(255, 255, 255, 255))
+        .visible(() -> editing() && (trackBreezes.get())).build()
     );
 
     private final Setting<Boolean> trackOminousItemFrames = sgEntities.add(new BoolSetting.Builder()
-        .name("track-item-frames").description("Highlights invisible Ominous Item Frames holding items.").defaultValue(true)
-        .build()
+        .name(kind.id + "-track-item-frames").description("Highlights invisible Ominous Item Frames holding items.").defaultValue(true)
+        .visible(this::editing).build()
     );
 
     private final Setting<SettingColor> itemFrameColor = sgEntities.add(new ColorSetting.Builder()
-        .name("item-frame-color").description("Color for invisible Item Frames.").defaultValue(new SettingColor(255, 0, 255, 255))
-        .visible(trackOminousItemFrames::get).build()
+        .name(kind.id + "-item-frame-color").description("Color for invisible Item Frames.").defaultValue(new SettingColor(255, 0, 255, 255))
+        .visible(() -> editing() && (trackOminousItemFrames.get())).build()
     );
 
     private final Setting<Boolean> trackTrialItems = sgEntities.add(new BoolSetting.Builder()
-        .name("track-keys-and-bottles").description("Highlights dropped Trial Keys and Ominous Bottles.").defaultValue(true)
-        .build()
+        .name(kind.id + "-track-keys-and-bottles").description("Highlights dropped Trial Keys and Ominous Bottles.").defaultValue(true)
+        .visible(this::editing).build()
     );
 
     private final Setting<SettingColor> trialItemColor = sgEntities.add(new ColorSetting.Builder()
-        .name("trial-item-color").description("Color for dropped Trial Keys and Ominous Bottles.")
+        .name(kind.id + "-trial-item-color").description("Color for dropped Trial Keys and Ominous Bottles.")
         .defaultValue(new SettingColor(255, 255, 0, 255))
-        .visible(trackTrialItems::get).build()
+        .visible(() -> editing() && (trackTrialItems.get())).build()
     );
 
     private final Setting<Boolean> autoOpenVaults = sgAutomation.add(new BoolSetting.Builder()
-        .name("auto-open-vaults")
+        .name(kind.id + "-auto-open-vaults")
         .description("Automatically opens Vaults when you have a Trial Key.")
-        .defaultValue(true)
-        .build()
+        .defaultValue(false)
+        .visible(this::editing).build()
     );
 
     private final Setting<List<Item>> vaultTriggerItems = sgAutomation.add(new ItemListSetting.Builder()
-        .name("vault-trigger-items")
+        .name(kind.id + "-vault-trigger-items")
         .description("Items required inside the vault to trigger automatic opening, such as a Heavy Core.")
         .defaultValue(com.example.addon.utils.ItemLists.withoutMissingItems(
             Items.HEAVY_CORE,
             optItem("diamond_spear"), // 1.21.11+ (idles safely on 1.21.4)
             optItem("netherite_spear") // 1.21.11+ (idles safely on 1.21.4)
         ))
-        .visible(autoOpenVaults::get)
+        .visible(() -> editing() && (autoOpenVaults.get()))
         .build()
     );
 
     private final Setting<Double> vaultOpenRange = sgAutomation.add(new DoubleSetting.Builder()
-        .name("vault-open-range")
+        .name(kind.id + "-vault-open-range")
         .description("Search radius for automated vault opening.")
         .defaultValue(5.0).min(1.0).max(10.0).sliderMin(1.0).sliderMax(10.0)
-        .visible(autoOpenVaults::get)
+        .visible(() -> editing() && (autoOpenVaults.get()))
         .build()
     );
 
     private final Setting<Integer> vaultOpenDelay = sgAutomation.add(new IntSetting.Builder()
-        .name("vault-open-delay")
+        .name(kind.id + "-vault-open-delay")
         .description("Ticks to wait before opening a matched vault.")
         .defaultValue(0).min(0).max(200).sliderMin(0).sliderMax(100)
-        .visible(autoOpenVaults::get)
+        .visible(() -> editing() && (autoOpenVaults.get()))
         .build()
     );
 
     private final Setting<Boolean> vaultChatNotify = sgAutomation.add(new BoolSetting.Builder()
-        .name("vault-chat-notify")
+        .name(kind.id + "-vault-chat-notify")
         .description("Notify about rotating vault display items in chat.")
         .defaultValue(true)
-        .visible(autoOpenVaults::get)
+        .visible(() -> editing() && (autoOpenVaults.get()))
         .build()
     );
 
     private final Setting<Boolean> autoDrinkOminous = sgAutomation.add(new BoolSetting.Builder()
-        .name("auto-drink-ominous")
+        .name(kind.id + "-auto-drink-ominous")
         .description("Automatically drinks an Ominous Bottle when near a Trial Spawner to trigger Ominous state.")
         .defaultValue(false)
-        .build()
+        .visible(this::editing).build()
     );
 
     private final Setting<Boolean> enableAlerts = sgAutomation.add(new BoolSetting.Builder()
-        .name("alerts")
+        .name(kind.id + "-alerts")
         .description("Master toggle for audio cues, reward announcements, and omen effect warnings.")
         .defaultValue(true)
-        .build()
+        .visible(this::local).build()
     );
 
     private final Setting<AlertSound> alertSound = sgAutomation.add(new EnumSetting.Builder<AlertSound>()
-        .name("alert-sound")
+        .name(kind.id + "-alert-sound")
         .description("Which sound to play for module alerts.")
         .defaultValue(AlertSound.DRAGON_GROWL)
-        .visible(enableAlerts::get)
+        .visible(() -> local() && (effective(enableAlerts, owner.alerts)))
         .build()
     );
 
     private final Setting<Double> alertVolume = sgAutomation.add(new DoubleSetting.Builder()
-        .name("alert-volume")
+        .name(kind.id + "-alert-volume")
         .description("Volume of the alert sound. Goes up to 5.0 for extra loud alerts.")
         .defaultValue(1.0).min(0).max(5.0).sliderMax(5.0)
-        .visible(enableAlerts::get)
+        .visible(() -> local() && (effective(enableAlerts, owner.alerts)))
         .build()
     );
 
     private final Setting<Boolean> alertOnLootPot = sgAutomation.add(new BoolSetting.Builder()
-        .name("alert-on-loot-pot")
+        .name(kind.id + "-alert-on-loot-pot")
         .description("Plays a sound and warns you when a pot containing whitelisted loot is found.")
         .defaultValue(true)
-        .build()
+        .visible(this::editing).build()
     );
 
-    private final Setting<Boolean> disconnectOnPlayer = sgSafety.add(new BoolSetting.Builder()
-        .name("disconnect-on-player")
-        .description("Instantly disconnects from the server if another player enters render distance.")
-        .defaultValue(false).build()
-    );
-
-    private final Setting<Boolean> autoDisableOnLowHealth = sgSafety.add(new BoolSetting.Builder()
-        .name("auto-disable-on-low-health")
-        .description("Disables the module if health is critical.")
-        .defaultValue(true).build()
-    );
-
-    public ChambersAssistant() {
-        super(Tim.CATEGORY, "chambers-assistant", "Highlights Trial Chambers elements: spawners, vaults, pots, and breezes.");
-    }
+    ChambersAssistant(LandmarkAssistant owner) { super(owner, Kind.Chambers); }
 
     @Override
     public void onActivate() {
         targets.clear();
-        scannedChunks.clear();
-        checkedContainers.clear();
+        visited.clear();
         notifiedPots.clear();
         notifiedActiveOminousSpawners.clear();
         notifiedDroppedRewards.clear();
@@ -497,9 +459,7 @@ public class ChambersAssistant extends Module {
 
     @Override
     public void onDeactivate() {
-        if (previousDrinkSlot != -1 && mc.player != null) {
-            mc.player.getInventory().setSelectedSlot(previousDrinkSlot);
-        }
+        stopDrinking();
         GlowingRegistry.clear(ChambersAssistant.class);
         targets.clear();
         pendingVaultPos = null;
@@ -508,26 +468,23 @@ public class ChambersAssistant extends Module {
         successfullyOpenedVaults.clear();
     }
 
-    @EventHandler
-    private void onTick(TickEvent.Post event) {
+    @Override
+    void onTick(TickEvent.Post event) {
         if (mc.player == null || mc.world == null) return;
-        if (performSafetyChecks()) return;
-        checkForPlayers();
         checkOmenEffects();
-        updateContainerLogic();
-        checkOpenedContainerLoot(); 
+        checkOpenedContainerLoot();
         updateOminousDrink();
         updateVaultAutomation();
         updateDynamicStates();
         updateScanningLogic();
     }
 
-    @EventHandler
-    private void onRender(Render3DEvent event) {
+    @Override
+    void onRender(Render3DEvent event) {
         if (mc.player == null || mc.world == null) return;
 
-        boolean isSpectral = renderMode.get() == RenderMode.SPECTRAL;
-        boolean isPulse = renderMode.get() == RenderMode.PULSE;
+        boolean isSpectral = effective(renderMode, owner.render) == RenderMode.SPECTRAL;
+        boolean isPulse = effective(renderMode, owner.render) == RenderMode.PULSE;
         Set<BlockPos> toRemove = new HashSet<>();
 
         for (Map.Entry<BlockPos, TargetType> entry : targets.entrySet()) {
@@ -595,12 +552,12 @@ public class ChambersAssistant extends Module {
 
                 if (currentType != newType) {
                     targets.put(pos, newType);
-                    
-                    if (newType == TargetType.ACTIVE_OMINOUS_SPAWNER && enableAlerts.get() && notifiedActiveOminousSpawners.add(pos)) {
+
+                    if (newType == TargetType.ACTIVE_OMINOUS_SPAWNER && effective(enableAlerts, owner.alerts) && notifiedActiveOminousSpawners.add(pos)) {
                         info("§cOminous Spawner Activated!");
                         playAlert();
                     } else if (newType == TargetType.EJECTING_TRIAL_SPAWNER || newType == TargetType.EJECTING_OMINOUS_SPAWNER) {
-                        if (enableAlerts.get()) {
+                        if (effective(enableAlerts, owner.alerts)) {
                             info("§eTrial Spawner is ejecting rewards!");
                             playAlert();
                         }
@@ -620,7 +577,7 @@ public class ChambersAssistant extends Module {
 
                 if (currentType != newType) {
                     targets.put(pos, newType);
-                    if (newType == TargetType.EJECTING_VAULT && enableAlerts.get()) {
+                    if (newType == TargetType.EJECTING_VAULT && effective(enableAlerts, owner.alerts)) {
                         info("§aVault is ejecting loot!");
                         playAlert();
                     }
@@ -630,9 +587,12 @@ public class ChambersAssistant extends Module {
     }
 
     private void updateVaultAutomation() {
-        if (!autoOpenVaults.get() || mc.player == null || mc.world == null) return;
+        if (!autoOpenVaults.get() || !LandmarkScan.inGame()) {
+            resetVaultPending();
+            return;
+        }
 
-        if (vaultChatNotify.get()) {
+        if (vaultChatNotify.get() && effective(enableAlerts, owner.alerts)) {
             scanVaultDisplays();
         }
 
@@ -650,7 +610,7 @@ public class ChambersAssistant extends Module {
 
             if (type == TargetType.VAULT || type == TargetType.OMINOUS_VAULT) {
                 // Ignore vaults that have already been successfully opened by this module
-                if (successfullyOpenedVaults.contains(pos)) continue;
+                if (successfullyOpenedVaults.contains(pos) || !isVaultTargetValid(pos)) continue;
 
                 ItemStack display = getVaultDisplayItem(pos);
                 if (display == null || !vaultTriggerItems.get().contains(display.getItem())) continue;
@@ -691,7 +651,7 @@ public class ChambersAssistant extends Module {
             BlockPos pos = entry.getKey();
             if (entry.getValue() != TargetType.VAULT && entry.getValue() != TargetType.OMINOUS_VAULT) continue;
 
-            if (successfullyOpenedVaults.contains(pos)) continue;
+            if (successfullyOpenedVaults.contains(pos) || !isVaultTargetValid(pos)) continue;
 
             ItemStack display = getVaultDisplayItem(pos);
             long key = pos.asLong();
@@ -703,7 +663,7 @@ public class ChambersAssistant extends Module {
 
             lastKnownVaultItems.put(key, current);
             boolean isTrigger = vaultTriggerItems.get().contains(current);
-            
+
             StringBuilder msg = new StringBuilder("§7[Vault Display] " + display.getName().getString());
             if (isTrigger) {
                 msg.append(" §a[MATCH - Triggering Opening]");
@@ -717,40 +677,28 @@ public class ChambersAssistant extends Module {
     }
 
     private void executeVaultOpen(BlockPos pos) {
-        FindItemResult key = InvUtils.findInHotbar(Items.OMINOUS_TRIAL_KEY);
-        if (!key.found()) {
-            key = InvUtils.findInHotbar(Items.TRIAL_KEY);
-        }
-        if (!key.found()) return;
+        ItemStack display = getVaultDisplayItem(pos);
+        if (display == null || !vaultTriggerItems.get().contains(display.getItem())) return;
+        Item keyItem = mc.world.getBlockState(pos).get(Properties.OMINOUS) ? Items.OMINOUS_TRIAL_KEY : Items.TRIAL_KEY;
+        FindItemResult key = InvUtils.findInHotbar(keyItem);
+        if (!key.found() || !owner.claimInteraction()) return;
 
-        InvUtils.swap(key.slot(), false);
         Rotations.rotate(Rotations.getYaw(pos), Rotations.getPitch(pos), () -> {
-            BlockHitResult hit = new BlockHitResult(Vec3d.ofCenter(pos), Direction.NORTH, pos, false);
-            mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit);
-            mc.player.swingHand(Hand.MAIN_HAND);
+            if (!isActive() || !autoOpenVaults.get() || !LandmarkScan.inGame() || mc.player == null || !isVaultTargetValid(pos)) return;
+            if (!InvUtils.swap(key.slot(), true)) return;
+            try {
+                BlockHitResult hit = new BlockHitResult(Vec3d.ofCenter(pos), Direction.NORTH, pos, false);
+                mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit);
+                mc.player.swingHand(Hand.MAIN_HAND);
+                successfullyOpenedVaults.add(pos);
+            } finally {
+                InvUtils.swapBack();
+            }
         });
-        
-        successfullyOpenedVaults.add(pos);
-        checkedContainers.add(pos);
     }
 
     private void updateScanningLogic() {
-        if (mc.world.getRegistryKey() == null) return;
-        if (dimensionChangeCooldown > 0) { dimensionChangeCooldown--; return; }
-
-        String currDim = mc.world.getRegistryKey().getValue().toString();
-        if (!currDim.equals(lastDimension)) {
-            dimensionChangeCooldown = DIMENSION_CHANGE_COOLDOWN_TICKS;
-            lastDimension = currDim;
-            targets.clear();
-            scannedChunks.clear();
-            GlowingRegistry.clear(ChambersAssistant.class);
-            return;
-        }
-
         BlockPos playerPos = mc.player.getBlockPos();
-        int centerChunkX = playerPos.getX() >> 4;
-        int centerChunkZ = playerPos.getZ() >> 4;
 
         cleanupDistantTargets(playerPos);
         GlowingRegistry.clear(ChambersAssistant.class);
@@ -758,14 +706,13 @@ public class ChambersAssistant extends Module {
         scanWindCharges();
         scanOminousItemFrames();
         scanTrialItems();
-        scanDroppedRewards(); 
+        scanDroppedRewards();
         pruneBlockTargets();
-        scanNewChunks(centerChunkX, centerChunkZ);
     }
 
     private void scanDroppedRewards() {
-        if (!enableAlerts.get()) return;
-        int blockRange = range.get() * 16;
+        if (!effective(enableAlerts, owner.alerts)) return;
+        int blockRange = scanRange() * 16;
         Box searchBox = new Box(mc.player.getBlockPos()).expand(blockRange);
         Set<Integer> currentIds = new HashSet<>();
 
@@ -791,7 +738,7 @@ public class ChambersAssistant extends Module {
         breezeTargets.clear();
         if (!trackBreezes.get()) return;
 
-        int blockRange = range.get() * 16;
+        int blockRange = scanRange() * 16;
         Box searchBox = new Box(mc.player.getBlockPos()).expand(blockRange);
         Set<Integer> currentIds = new HashSet<>();
 
@@ -799,7 +746,7 @@ public class ChambersAssistant extends Module {
             breezeTargets.add(breeze);
             currentIds.add(breeze.getId());
 
-            if (renderMode.get() == RenderMode.SPECTRAL) {
+            if (effective(renderMode, owner.render) == RenderMode.SPECTRAL) {
                 GlowingRegistry.add(ChambersAssistant.class, breeze.getId(), toArgb(breezeColor.get()));
             } else {
                 GlowingRegistry.remove(ChambersAssistant.class, breeze.getId());
@@ -817,12 +764,12 @@ public class ChambersAssistant extends Module {
         windChargeTargets.clear();
         if (!trackBreezes.get()) return;
 
-        int blockRange = range.get() * 16;
+        int blockRange = scanRange() * 16;
         Box searchBox = new Box(mc.player.getBlockPos()).expand(blockRange);
 
         for (WindChargeEntity charge : mc.world.getEntitiesByClass(WindChargeEntity.class, searchBox, e -> true)) {
             windChargeTargets.add(charge);
-            if (renderMode.get() == RenderMode.SPECTRAL) {
+            if (effective(renderMode, owner.render) == RenderMode.SPECTRAL) {
                 GlowingRegistry.add(ChambersAssistant.class, charge.getId(), toArgb(breezeColor.get()));
             }
         }
@@ -832,13 +779,13 @@ public class ChambersAssistant extends Module {
         itemFrameTargets.clear();
         if (!trackOminousItemFrames.get()) return;
 
-        int blockRange = range.get() * 16;
+        int blockRange = scanRange() * 16;
         Box searchBox = new Box(mc.player.getBlockPos()).expand(blockRange);
 
         for (ItemFrameEntity frame : mc.world.getEntitiesByClass(ItemFrameEntity.class, searchBox, e -> true)) {
             if (frame.isInvisible() && !frame.getHeldItemStack().isEmpty()) {
                 itemFrameTargets.add(frame);
-                if (renderMode.get() == RenderMode.SPECTRAL) {
+                if (effective(renderMode, owner.render) == RenderMode.SPECTRAL) {
                     GlowingRegistry.add(ChambersAssistant.class, frame.getId(), toArgb(itemFrameColor.get()));
                 }
             }
@@ -849,150 +796,81 @@ public class ChambersAssistant extends Module {
         trialItemTargets.clear();
         if (!trackTrialItems.get()) return;
 
-        int blockRange = range.get() * 16;
+        int blockRange = scanRange() * 16;
         Box searchBox = new Box(mc.player.getBlockPos()).expand(blockRange);
 
         for (ItemEntity item : mc.world.getEntitiesByClass(ItemEntity.class, searchBox, e -> true)) {
             Item stackItem = item.getStack().getItem();
             if (stackItem == Items.TRIAL_KEY || stackItem == Items.OMINOUS_TRIAL_KEY || stackItem == Items.OMINOUS_BOTTLE) {
                 trialItemTargets.add(item);
-                if (renderMode.get() == RenderMode.SPECTRAL) {
+                if (effective(renderMode, owner.render) == RenderMode.SPECTRAL) {
                     GlowingRegistry.add(ChambersAssistant.class, item.getId(), toArgb(trialItemColor.get()));
                 }
             }
         }
     }
 
-    private void scanNewChunks(int centerChunkX, int centerChunkZ) {
-        int r = range.get();
-        int rSq = r * r;
-
-        scannedChunks.removeIf(cp -> {
-            int dx = cp.x - centerChunkX;
-            int dz = cp.z - centerChunkZ;
-            return dx * dx + dz * dz > rSq;
+    @Override void collect(LandmarkFindings findings) {
+        targets.forEach((pos, type) -> {
+            if (getColor(type) != null) report(findings, pos, type.name(), type != TargetType.CONTAINER && type != TargetType.LOOT_POT);
         });
+        if (trackBreezes.get()) {
+            entities(findings, breezeTargets, "Breeze", true);
+            entities(findings, windChargeTargets, "Wind Charge", false);
+        }
+        if (trackOminousItemFrames.get()) entities(findings, itemFrameTargets, "Frame", false);
+        if (trackTrialItems.get()) entities(findings, trialItemTargets, "Trial Item", false);
+    }
 
-        int chunksScanned = 0;
-        int limit = 10;
+    @Override int scanRange() { return effective(range, owner.range); }
 
-        outer:
-        for (int d = 0; d <= r; d++) {
-            int minX = -d, maxX = d, minZ = -d, maxZ = d;
+    @Override void scanBlock(BlockEntity be) {
+        int maxY = chamberYLevel.get();
 
-            for (int x = minX; x <= maxX; x++) {
-                if (processChunk(centerChunkX + x, centerChunkZ + minZ, rSq, centerChunkX, centerChunkZ)) chunksScanned++;
-                if (chunksScanned >= limit) break outer;
-                if (minZ != maxZ) {
-                    if (processChunk(centerChunkX + x, centerChunkZ + maxZ, rSq, centerChunkX, centerChunkZ)) chunksScanned++;
-                    if (chunksScanned >= limit) break outer;
-                }
-            }
+        BlockPos pos = be.getPos();
+        if (pos.getY() > maxY) return;
 
-            for (int z = minZ + 1; z < maxZ; z++) {
-                if (processChunk(centerChunkX + minX, centerChunkZ + z, rSq, centerChunkX, centerChunkZ)) chunksScanned++;
-                if (chunksScanned >= limit) break outer;
-                if (minX != maxX) {
-                    if (processChunk(centerChunkX + maxX, centerChunkZ + z, rSq, centerChunkX, centerChunkZ)) chunksScanned++;
-                    if (chunksScanned >= limit) break outer;
-                }
+        BlockState state = mc.world.getBlockState(pos);
+
+        if (be instanceof TrialSpawnerBlockEntity) {
+            boolean isOminous = state.get(Properties.OMINOUS);
+            TrialSpawnerState spawnerState = state.get(Properties.TRIAL_SPAWNER_STATE);
+
+            if (spawnerState == TrialSpawnerState.EJECTING_REWARD) {
+                targets.put(pos, isOminous ? TargetType.EJECTING_OMINOUS_SPAWNER : TargetType.EJECTING_TRIAL_SPAWNER);
+            } else if (spawnerState == TrialSpawnerState.ACTIVE) {
+                targets.put(pos, isOminous ? TargetType.ACTIVE_OMINOUS_SPAWNER : TargetType.ACTIVE_TRIAL_SPAWNER);
+            } else {
+                targets.put(pos, isOminous ? TargetType.OMINOUS_SPAWNER : TargetType.TRIAL_SPAWNER);
             }
         }
-    }
+        else if (be instanceof VaultBlockEntity) {
+            boolean isOminous = state.get(Properties.OMINOUS);
+            VaultState vState = state.get(Properties.VAULT_STATE);
 
-    private boolean processChunk(int cx, int cz, int rSq, int centerChunkX, int centerChunkZ) {
-        int dx = cx - centerChunkX, dz = cz - centerChunkZ;
-        if (dx * dx + dz * dz > rSq) return false;
-
-        ChunkPos cp = new ChunkPos(cx, cz);
-        if (scannedChunks.contains(cp)) return false;
-        if (!mc.world.getChunkManager().isChunkLoaded(cx, cz)) return false;
-
-        WorldChunk chunk = mc.world.getChunk(cx, cz);
-        scanBlockEntitiesInChunk(chunk);
-        scannedChunks.add(cp);
-        return true;
-    }
-
-    private void scanBlockEntitiesInChunk(WorldChunk chunk) {
-        int maxY = chamberYLevel.get(); 
-
-        for (BlockEntity be : chunk.getBlockEntities().values()) {
-            BlockPos pos = be.getPos();
-            if (pos.getY() > maxY) continue;
-
-            BlockState state = mc.world.getBlockState(pos);
-            
-            if (be instanceof TrialSpawnerBlockEntity) {
-                boolean isOminous = state.get(Properties.OMINOUS); 
-                TrialSpawnerState spawnerState = state.get(Properties.TRIAL_SPAWNER_STATE);
-
-                if (spawnerState == TrialSpawnerState.EJECTING_REWARD) {
-                    targets.put(pos, isOminous ? TargetType.EJECTING_OMINOUS_SPAWNER : TargetType.EJECTING_TRIAL_SPAWNER);
-                } else if (spawnerState == TrialSpawnerState.ACTIVE) {
-                    targets.put(pos, isOminous ? TargetType.ACTIVE_OMINOUS_SPAWNER : TargetType.ACTIVE_TRIAL_SPAWNER);
-                } else {
-                    targets.put(pos, isOminous ? TargetType.OMINOUS_SPAWNER : TargetType.TRIAL_SPAWNER);
-                }
-            } 
-            else if (be instanceof VaultBlockEntity) {
-                boolean isOminous = state.get(Properties.OMINOUS);
-                VaultState vState = state.get(Properties.VAULT_STATE);
-                
-                if (vState == VaultState.EJECTING) {
-                    targets.put(pos, TargetType.EJECTING_VAULT);
-                } else {
-                    targets.put(pos, isOminous ? TargetType.OMINOUS_VAULT : TargetType.VAULT);
-                }
+            if (vState == VaultState.EJECTING) {
+                targets.put(pos, TargetType.EJECTING_VAULT);
+            } else {
+                targets.put(pos, isOminous ? TargetType.OMINOUS_VAULT : TargetType.VAULT);
             }
-            else if (be instanceof ChestBlockEntity || be instanceof BarrelBlockEntity || be instanceof DispenserBlockEntity) {
-                targets.put(pos, TargetType.CONTAINER);
-            }
-            else if (be instanceof DecoratedPotBlockEntity pot) {
-                if (!potWhitelist.get().isEmpty()) {
-                    ItemStack potItem = pot.getStack(); 
-                    if (!potItem.isEmpty() && potWhitelist.get().contains(potItem.getItem())) {
-                        targets.put(pos, TargetType.LOOT_POT);
-                        
-                        if (notifiedPots.add(pos)) {
-                            if (alertOnLootPot.get()) {
-                                info("§bLoot Pot detected containing: §e" + potItem.getName().getString() + "§b!");
-                                playAlert();
-                            }
+        }
+        else if (be instanceof ChestBlockEntity || be instanceof BarrelBlockEntity || be instanceof DispenserBlockEntity) {
+            targets.put(pos, TargetType.CONTAINER);
+        }
+        else if (be instanceof DecoratedPotBlockEntity pot) {
+            if (!potWhitelist.get().isEmpty()) {
+                ItemStack potItem = pot.getStack();
+                if (!potItem.isEmpty() && potWhitelist.get().contains(potItem.getItem())) {
+                    targets.put(pos, TargetType.LOOT_POT);
+
+                    if (notifiedPots.add(pos)) {
+                        if (alertOnLootPot.get()) {
+                            info("§bLoot Pot detected containing: §e" + potItem.getName().getString() + "§b!");
+                            playAlert();
                         }
                     }
                 }
             }
-        }
-    }
-
-    private void updateContainerLogic() {
-        if (interactTimeoutTimer > 0) interactTimeoutTimer--;
-
-        if (mc.currentScreen == null && !wasAutoOpened && autoOpenVaults.get()) {
-            List<BlockPos> nearbyVaults = targets.entrySet().stream()
-                .filter(e -> e.getValue() == TargetType.VAULT || e.getValue() == TargetType.OMINOUS_VAULT)
-                .map(Map.Entry::getKey)
-                .filter(pos -> !checkedContainers.contains(pos))
-                .filter(pos -> !successfullyOpenedVaults.contains(pos))
-                .filter(pos -> Math.sqrt(pos.getSquaredDistance(com.example.addon.utils.MinecraftCompat.position(mc.player))) <= 4.5)
-                .sorted(Comparator.comparingDouble(pos -> pos.getSquaredDistance(com.example.addon.utils.MinecraftCompat.position(mc.player))))
-                .toList();
-
-            if (!nearbyVaults.isEmpty()) {
-                BlockPos pos = nearbyVaults.get(0);
-                checkedContainers.add(pos);
-                wasAutoOpened = true;
-                interactTimeoutTimer = INTERACT_TIMEOUT_TICKS;
-
-                Rotations.rotate(Rotations.getYaw(pos), Rotations.getPitch(pos), () -> {
-                    BlockHitResult hit = new BlockHitResult(Vec3d.ofCenter(pos), Direction.UP, pos, false);
-                    mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit);
-                    mc.player.swingHand(Hand.MAIN_HAND);
-                });
-            }
-        } else if (mc.currentScreen == null && wasAutoOpened && interactTimeoutTimer == 0) {
-            wasAutoOpened = false;
         }
     }
 
@@ -1002,14 +880,18 @@ public class ChambersAssistant extends Module {
                 hasAlertedForCurrentScreen = true;
                 return;
             }
-            
+
             if (!hasAlertedForCurrentScreen) {
                 for (int i = 0; i < screen.getScreenHandler().slots.size(); i++) {
                     Slot slot = screen.getScreenHandler().slots.get(i);
                     if (slot.inventory instanceof PlayerInventory) continue;
-                    
+
                     ItemStack stack = slot.getStack();
-                    if (!stack.isEmpty() && containerWhitelist.get().contains(stack.getItem())) {
+                    if (!stack.isEmpty() && containerWhitelist.get().contains(stack.getItem()) && effective(enableAlerts, owner.alerts)) {
+                        if (!owner.claimLootAlert(screen)) {
+                            hasAlertedForCurrentScreen = true;
+                            return;
+                        }
                         info("§cRare loot found in container: §e" + stack.getName().getString() + "§c!");
                         playAlert();
                         hasAlertedForCurrentScreen = true;
@@ -1023,7 +905,10 @@ public class ChambersAssistant extends Module {
     }
 
     private void updateOminousDrink() {
-        if (!autoDrinkOminous.get()) return;
+        if (!autoDrinkOminous.get()) {
+            stopDrinking();
+            return;
+        }
 
         boolean hasOmen = mc.player.hasStatusEffect(StatusEffects.BAD_OMEN) || mc.player.hasStatusEffect(StatusEffects.TRIAL_OMEN);
         boolean hasNearbySpawner = targets.entrySet().stream()
@@ -1031,18 +916,21 @@ public class ChambersAssistant extends Module {
 
         if (!hasOmen && hasNearbySpawner && mc.currentScreen == null) {
             int bottleSlot = findOminousBottle();
-            if (bottleSlot != -1) {
-                previousDrinkSlot = com.example.addon.utils.MinecraftCompat.selectedSlot(mc.player.getInventory());
+            if (bottleSlot != -1 && owner.claimInteraction()) {
+                if (previousDrinkSlot == -1) previousDrinkSlot = com.example.addon.utils.MinecraftCompat.selectedSlot(mc.player.getInventory());
                 mc.player.getInventory().setSelectedSlot(bottleSlot);
                 mc.options.useKey.setPressed(true);
-            }
-        } else {
-            mc.options.useKey.setPressed(false);
-            if (previousDrinkSlot != -1) {
-                mc.player.getInventory().setSelectedSlot(previousDrinkSlot);
-                previousDrinkSlot = -1;
+                return;
             }
         }
+        stopDrinking();
+    }
+
+    private void stopDrinking() {
+        if (previousDrinkSlot == -1) return;
+        mc.options.useKey.setPressed(false);
+        if (mc.player != null) mc.player.getInventory().setSelectedSlot(previousDrinkSlot);
+        previousDrinkSlot = -1;
     }
 
     private int findOminousBottle() {
@@ -1053,7 +941,7 @@ public class ChambersAssistant extends Module {
     }
 
     private void checkOmenEffects() {
-        if (!enableAlerts.get()) return;
+        if (!effective(enableAlerts, owner.alerts)) return;
 
         if (omenWarnTimer > 0) {
             omenWarnTimer--;
@@ -1074,28 +962,19 @@ public class ChambersAssistant extends Module {
         }
     }
 
-    private void checkForPlayers() {
-        if (!disconnectOnPlayer.get()) return;
-        for (PlayerEntity player : mc.world.getPlayers()) {
-            if (player == mc.player || player.isSpectator()) continue;
-            if (player.distanceTo(mc.player) < 128) {
-                info("§cPlayer detected in render distance! Disconnecting...");
-                mc.getNetworkHandler().getConnection().disconnect(new DisconnectionInfo(Text.literal("Player detected in render distance")));
-                return;
-            }
-        }
-    }
-
     private void playAlert() {
         if (mc.player == null) return;
-        SoundEvent sound = switch (alertSound.get()) {
+        if (!effective(enableAlerts, owner.alerts)) return;
+        AlertSound selected = override.get() || owner.sound.get() == LandmarkAssistant.Sound.Tracker
+            ? alertSound.get() : AlertSound.valueOf(owner.sound.get().name());
+        SoundEvent sound = switch (selected) {
             case LEVEL_UP -> SoundEvents.ENTITY_PLAYER_LEVELUP;
             case RAVAGER_ROAR -> SoundEvents.ENTITY_RAVAGER_ROAR;
             case EXPERIENCE_ORB -> SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP;
             case BELL -> SoundEvents.BLOCK_BELL_USE;
             default -> SoundEvents.ENTITY_ENDER_DRAGON_GROWL;
         };
-        mc.player.playSound(sound, alertVolume.get().floatValue(), 1.0f);
+        mc.player.playSound(sound, effective(alertVolume, owner.volume).floatValue(), 1.0f);
     }
 
     private void renderGlowLayers(Render3DEvent event, Box box, SettingColor color) {
@@ -1214,7 +1093,7 @@ public class ChambersAssistant extends Module {
                 }
             } else {
                 toRemove.add(pos);
-                scannedChunks.remove(new ChunkPos(chunkX, chunkZ));
+                visited.remove(new ChunkPos(chunkX, chunkZ));
             }
         }
         for (BlockPos pos : toRemove) {
@@ -1225,7 +1104,7 @@ public class ChambersAssistant extends Module {
     }
 
     private void cleanupDistantTargets(BlockPos playerPos) {
-        int r = range.get();
+        int r = scanRange();
         int pChunkX = playerPos.getX() >> 4;
         int pChunkZ = playerPos.getZ() >> 4;
 
@@ -1234,25 +1113,13 @@ public class ChambersAssistant extends Module {
             int dx = (pos.getX() >> 4) - pChunkX;
             int dz = (pos.getZ() >> 4) - pChunkZ;
             if (dx * dx + dz * dz > r * r) {
-                scannedChunks.remove(new ChunkPos(pos.getX() >> 4, pos.getZ() >> 4));
+                visited.remove(new ChunkPos(pos.getX() >> 4, pos.getZ() >> 4));
                 notifiedPots.remove(pos);
                 notifiedActiveOminousSpawners.remove(pos);
                 return true;
             }
             return false;
         });
-    }
-
-    private boolean performSafetyChecks() {
-        if (!autoDisableOnLowHealth.get()) return false;
-        boolean hasTotem = mc.player.getOffHandStack().isOf(Items.TOTEM_OF_UNDYING)
-            || mc.player.getMainHandStack().isOf(Items.TOTEM_OF_UNDYING);
-        if (hasTotem && mc.player.getHealth() <= 6) { 
-            error("Health is critical, disabling to prevent totem pop.");
-            toggle();
-            return true;
-        }
-        return false;
     }
 
     private SettingColor withAlpha(SettingColor color, int alpha) {
@@ -1268,7 +1135,7 @@ public class ChambersAssistant extends Module {
     public List<ChambersAssistantHud.ChamberStat> getStats() {
         List<ChambersAssistantHud.ChamberStat> stats = new ArrayList<>();
         int normalSpawners = 0, ominousSpawners = 0, normalVaults = 0, ominousVaults = 0, lootPots = 0, containers = 0;
-        
+
         for (TargetType type : targets.values()) {
             switch (type) {
                 case TRIAL_SPAWNER, ACTIVE_TRIAL_SPAWNER, EJECTING_TRIAL_SPAWNER -> normalSpawners++;
@@ -1279,7 +1146,7 @@ public class ChambersAssistant extends Module {
                 case CONTAINER -> containers++;
             }
         }
-        
+
         stats.add(new ChambersAssistantHud.ChamberStat("Spawners", normalSpawners, new ItemStack(Items.TRIAL_SPAWNER), ChambersAssistantHud.StatSeverity.Normal));
         stats.add(new ChambersAssistantHud.ChamberStat("Ominous", ominousSpawners, new ItemStack(Items.TRIAL_SPAWNER), ominousSpawners > 0 ? ChambersAssistantHud.StatSeverity.Warning : ChambersAssistantHud.StatSeverity.Normal));
         stats.add(new ChambersAssistantHud.ChamberStat("Vaults", normalVaults, new ItemStack(Items.VAULT), ChambersAssistantHud.StatSeverity.Normal));
@@ -1288,7 +1155,7 @@ public class ChambersAssistant extends Module {
         stats.add(new ChambersAssistantHud.ChamberStat("Chests", containers, new ItemStack(Items.CHEST), ChambersAssistantHud.StatSeverity.Normal));
         stats.add(new ChambersAssistantHud.ChamberStat("Breezes", breezeTargets.size(), new ItemStack(Items.WIND_CHARGE), breezeTargets.size() > 0 ? ChambersAssistantHud.StatSeverity.Warning : ChambersAssistantHud.StatSeverity.Normal));
         stats.add(new ChambersAssistantHud.ChamberStat("Keys", trialItemTargets.size(), new ItemStack(Items.TRIAL_KEY), ChambersAssistantHud.StatSeverity.Normal));
-        
+
         return stats;
     }
 }

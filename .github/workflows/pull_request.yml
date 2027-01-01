@@ -32,10 +32,12 @@ jobs:
           distribution: 'temurin'
           java-version: 25
 
-      - name: Build 26.1 target
+      - name: Build 26.x targets
         run: |
-          bash versions/26.1/gradlew -p versions/26.1 build
-          cp versions/26.1/build/libs/tim-*+mc26.1.jar build/libs/
+          for version in 26.1 26.4; do
+            bash versions/26.x/gradlew -p versions/26.x build -Pminecraft_version="$version"
+            cp versions/26.x/build/libs/tim-*+mc"$version".jar build/libs/
+          done
 
       - name: Release
         uses: actions/upload-artifact@v4

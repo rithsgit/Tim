@@ -1,7 +1,8 @@
 package com.example.addon.mixin;
 
-import com.example.addon.modules.exploration.EightToOne;
 import com.example.addon.modules.exploration.Gatekeeper;
+
+import com.example.addon.modules.exploration.EightToOne;
 import com.example.addon.modules.exploration.Tunnelers;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.client.world.ClientChunkManager;
@@ -64,8 +65,8 @@ public abstract class TunnelersMixin {
         EightToOne eto = Modules.get().get(EightToOne.class);
         if (eto != null && eto.isActive()) eto.markChunkDirty(pos);
 
-        Gatekeeper gk = Modules.get().get(Gatekeeper.class);
-        if (gk != null && gk.isActive()) gk.markChunkDirty(pos);
+        Gatekeeper gatekeeper = Modules.get().get(Gatekeeper.class);
+        if (gatekeeper != null && gatekeeper.isActive()) gatekeeper.markChunkDirty(pos);
     }
 
     // ------------------------------------------------------------------ //
@@ -88,7 +89,7 @@ public abstract class TunnelersMixin {
         EightToOne eto = Modules.get().get(EightToOne.class);
         if (eto != null && eto.isActive()) eto.markChunkDirty(pos);
 
-        Gatekeeper gk = Modules.get().get(Gatekeeper.class);
-        if (gk != null && gk.isActive()) gk.markChunkDirty(pos);
+        Gatekeeper gatekeeper = Modules.get().get(Gatekeeper.class);
+        if (gatekeeper != null && gatekeeper.isActive()) gatekeeper.markChunkDirty(pos);
     }
 }

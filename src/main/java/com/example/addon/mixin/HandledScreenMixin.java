@@ -20,6 +20,7 @@ import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import java.util.function.BooleanSupplier;
 
@@ -35,6 +36,19 @@ public abstract class HandledScreenMixin extends Screen {
 
     protected HandledScreenMixin(Text title) {
         super(title);
+    }
+
+    @Inject(method = "onMouseClick(Lnet/minecraft/screen/slot/Slot;IILnet/minecraft/screen/slot/SlotActionType;)V", at = @At("HEAD"))
+    private void tim$beginShiftDrag(Slot slot, int id, int button, SlotActionType action, CallbackInfo ci) {
+        if (button != 0 || action != SlotActionType.QUICK_MOVE || slot == null || !slot.hasStack()) return;
+        Inventory101 module = Modules.get().get(Inventory101.class);
+        if (module != null && module.isActive()) module.beginShiftDrag((HandledScreen<?>) (Object) this, slot);
+    }
+
+    @Inject(method = "mouseReleased", at = @At("RETURN"))
+    private void tim$endShiftDrag(CallbackInfoReturnable<Boolean> cir) {
+        Inventory101 module = Modules.get().get(Inventory101.class);
+        if (module != null) module.endShiftDrag();
     }
 
     @Inject(method = "render", at = @At("TAIL"))

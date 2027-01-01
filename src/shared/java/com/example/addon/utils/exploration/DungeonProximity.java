@@ -123,7 +123,7 @@ final class DungeonProximity {
         if (!starts.contains(start) && start.trace(grid, access) != null) starts.add(start);
     }
 
-    private static boolean overlaps(Evidence route, List<Evidence> others) {
+    static boolean overlaps(Evidence route, List<Evidence> others) {
         for (Evidence other : others) {
             if ((route.shaft() == null) != (other.shaft() == null)) continue;
             for (Span a : route.path()) for (Span b : other.path()) {

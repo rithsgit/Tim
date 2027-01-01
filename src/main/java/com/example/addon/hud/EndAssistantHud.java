@@ -1,13 +1,14 @@
 package com.example.addon.hud;
 
+import com.example.addon.modules.exploration.LandmarkAssistant;
+
 import com.example.addon.Tim;
-import com.example.addon.modules.exploration.Gatekeeper;
+import com.example.addon.modules.exploration.EndCityAssistant;
 
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.hud.HudElement;
 import meteordevelopment.meteorclient.systems.hud.HudElementInfo;
 import meteordevelopment.meteorclient.systems.hud.HudRenderer;
-import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import net.minecraft.item.ItemStack;
 
@@ -214,7 +215,7 @@ public class EndAssistantHud extends HudElement {
     @Override
     public void render(HudRenderer renderer) {
         boolean inEditor = isInEditor();
-        Gatekeeper tracker = Modules.get().get(Gatekeeper.class);
+        EndCityAssistant tracker = LandmarkAssistant.get().endCity;
         
         if (tracker == null || !tracker.isActive()) {
             if (!inEditor) { 

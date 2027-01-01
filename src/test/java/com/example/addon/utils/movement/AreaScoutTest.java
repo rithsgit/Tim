@@ -18,10 +18,10 @@ class AreaScoutTest {
     void checksCoverageAgainstTheWholeAreaWithoutRoundingUp() {
         var scout = new AreaScout(ORIGIN);
         var partial = mapped();
-        partial.clear(0, 15 * 32);
-        partial.clear(15 * 32);
+        partial.clear(0, 15 * 32 + 1);
         AreaScout.Coverage coverage = (x, z, request) -> x == 0 && z == 0 ? partial : mapped();
         scout.update(coverage, 8, 8, 0, 0);
+        assertTrue(scout.indexed());
         assertEquals(2124, scout.mapped());
         assertFalse(scout.goalReached(85));
 
@@ -87,7 +87,7 @@ class AreaScoutTest {
     }
 
     @Test
-    void clipsNinePartialRegionsToExactlyFiftyChunksPerSide() {
+    void clipsPartialRegionsToExactlyFiftyChunksPerSide() {
         var area = new AreaScout.Area(-256, 256);
         assertEquals(50, area.maxX() - area.minX() + 1);
         assertEquals(50, area.maxZ() - area.minZ() + 1);

@@ -1,7 +1,8 @@
 package com.example.addon.mixin;
 
-import com.example.addon.modules.exploration.EightToOne;
 import com.example.addon.modules.exploration.Gatekeeper;
+
+import com.example.addon.modules.exploration.EightToOne;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
@@ -45,9 +46,9 @@ public abstract class PortalTrackerMixin {
                 eto.markChunkDirty(new ChunkPos(pos));
             }
 
-            Gatekeeper gk = Modules.get().get(Gatekeeper.class);
-            if (gk != null && gk.isActive()) {
-                gk.markChunkDirty(new ChunkPos(pos));
+            Gatekeeper gatekeeper = Modules.get().get(Gatekeeper.class);
+            if (gatekeeper != null && gatekeeper.isActive()) {
+                gatekeeper.markChunkDirty(new ChunkPos(pos));
             }
         }
     }

@@ -1,5 +1,7 @@
 package com.example.addon.hud;
 
+import meteordevelopment.meteorclient.systems.modules.Modules;
+
 import com.example.addon.Tim;
 import com.example.addon.modules.exploration.Gatekeeper;
 
@@ -7,7 +9,6 @@ import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.hud.HudElement;
 import meteordevelopment.meteorclient.systems.hud.HudElementInfo;
 import meteordevelopment.meteorclient.systems.hud.HudRenderer;
-import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;

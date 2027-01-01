@@ -8,6 +8,14 @@ public final class SettingNameCompat {
     private SettingNameCompat() {
     }
 
+    static NbtList modules(NbtCompound root) {
+        return root.getList("modules").orElseGet(NbtList::new);
+    }
+
+    static boolean flag(NbtCompound tag, String key) {
+        return tag.getBoolean(key).orElse(false);
+    }
+
     static NbtList groups(NbtCompound module) {
         return module.getCompoundOrEmpty("settings").getList("groups").orElseGet(NbtList::new);
     }

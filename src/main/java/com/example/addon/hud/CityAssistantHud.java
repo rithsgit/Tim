@@ -1,5 +1,7 @@
 package com.example.addon.hud;
 
+import com.example.addon.modules.exploration.LandmarkAssistant;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -15,7 +17,6 @@ import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.hud.HudElement;
 import meteordevelopment.meteorclient.systems.hud.HudElementInfo;
 import meteordevelopment.meteorclient.systems.hud.HudRenderer;
-import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.item.ItemStack;
@@ -227,7 +228,7 @@ public class CityAssistantHud extends HudElement {
         boolean inEditor = isInEditor();
         if (mc.player == null && !inEditor) { setSize(0, 0); return; }
 
-        CityAssistant module = Modules.get().get(CityAssistant.class);
+        CityAssistant module = LandmarkAssistant.get().city;
         if (module == null || (!module.isActive() && !inEditor)) { setSize(0, 0); return; }
 
         List<CityStat> stats = module.getStats();

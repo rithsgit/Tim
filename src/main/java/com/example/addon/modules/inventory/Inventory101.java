@@ -1,21 +1,19 @@
 package com.example.addon.modules.inventory;
 
+import org.lwjgl.glfw.GLFW;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.WeakHashMap;
 
-import org.lwjgl.glfw.GLFW;
-
 import com.example.addon.Tim;
+import com.example.addon.mixin.HandledScreenAccessor;
 import com.example.addon.utils.inventory.IconGlowShape;
 import com.example.addon.utils.inventory.ContentSummary;
 import com.example.addon.utils.inventory.IconGlowColor;
@@ -34,7 +32,6 @@ import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.settings.StringSetting;
 import meteordevelopment.meteorclient.systems.modules.Module;
-import meteordevelopment.meteorclient.utils.misc.input.Input;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.BlockState;
@@ -56,6 +53,7 @@ import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.inventory.SimpleInventory;
 import net.minecraft.item.BlockItem;
+import net.minecraft.inventory.Inventory;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
@@ -557,13 +555,6 @@ public class Inventory101 extends Module {
         .build()
     );
 
-    private final Setting<Boolean> shiftClickAll = sgOrganizer.add(new BoolSetting.Builder()
-        .name("shift-click-all")
-        .description("When shift-clicking an item, moves all items of the same type from that inventory.")
-        .defaultValue(true)
-        .build()
-    );
-
     // ── Cleaner ──
     private final Setting<Boolean> showDropAllButton = sgCleaner.add(new BoolSetting.Builder()
         .name("show-drop-all-button")
@@ -624,12 +615,8 @@ public class Inventory101 extends Module {
     private int     trashTimer    = 0;
     private boolean trashedForCurrentScreen = false;
 
-    private boolean wasClicking   = false;
-    private double  lastMouseX    = -1;
-    private double  lastMouseY    = -1;
-    private final Set<Integer> processedInDrag = new HashSet<>();
-
-    private boolean moveAllActionTaken  = false;
+    private HandledScreen<?> dragScreen;
+    private ShiftDrag<Inventory> drag;
     private boolean wasBreaking         = false;
     private int     prevSlotAutoTool    = -1;
 
@@ -692,6 +679,7 @@ public class Inventory101 extends Module {
 
     @Override
     public void onDeactivate() {
+        endShiftDrag();
         storageAccess.clear();
         dropAllScreen = null;
         dropSession = null;
@@ -704,12 +692,7 @@ public class Inventory101 extends Module {
         isSorting    = false;
         isInvSorting = false;
         isTrashing   = false;
-        wasClicking  = false;
-        lastMouseX   = -1;
-        lastMouseY   = -1;
         saveMode     = false;
-        processedInDrag.clear();
-        moveAllActionTaken   = false;
         wasBreaking          = false;
         prevSlotAutoTool     = -1;
         trashTimer           = 0;
@@ -924,6 +907,7 @@ public class Inventory101 extends Module {
 
     @EventHandler
     private void onStorageScreen(OpenScreenEvent event) {
+        endShiftDrag();
         StorageAccessTracker.Kind kind = StorageAccessTracker.Kind.NONE;
         if (event.screen instanceof GenericContainerScreen) kind = StorageAccessTracker.Kind.CHEST;
         else if (event.screen instanceof ShulkerBoxScreen) kind = StorageAccessTracker.Kind.SHULKER;
@@ -1325,7 +1309,6 @@ public class Inventory101 extends Module {
             return;
         }
 
-        tickMouseInteractions();
         tickAutoTrash();
         tickAutoDrop();
     }
@@ -1357,90 +1340,44 @@ public class Inventory101 extends Module {
         }
     }
 
-    private void tickMouseInteractions() {
-        if (!(mc.currentScreen instanceof HandledScreen<?> screen)) {
-            if (wasClicking) {
-                processedInDrag.clear();
-                lastMouseX = -1;
-                moveAllActionTaken = false;
-            }
-            wasClicking = false;
+    private boolean canShiftDrag(HandledScreen<?> screen) {
+        return mc.player != null && mc.interactionManager != null && mc.currentScreen == screen
+            && mc.player.currentScreenHandler == screen.getScreenHandler() && screen.getScreenHandler().getCursorStack().isEmpty()
+            && dropSlots == null && !isRegearing && !isReplenishing && !isInvSorting && !isSorting;
+    }
+
+    public void beginShiftDrag(HandledScreen<?> screen, Slot clicked) {
+        endShiftDrag();
+        if (!canShiftDrag(screen)) return;
+        dragScreen = screen;
+        drag = new ShiftDrag<>(clicked.inventory, clicked.id);
+    }
+
+    public void endShiftDrag() {
+        drag = null;
+        dragScreen = null;
+    }
+
+    public void shiftDrag(double x, double y, double dx, double dy) {
+        if (drag == null) return;
+        if (!canShiftDrag(dragScreen) || !shiftDown(mc.getWindow().getHandle())) {
+            endShiftDrag();
             return;
         }
 
-        boolean isClicking = Input.isButtonPressed(GLFW.GLFW_MOUSE_BUTTON_LEFT);
-        boolean isShift    = Input.isKeyPressed(GLFW.GLFW_KEY_LEFT_SHIFT)
-                          || Input.isKeyPressed(GLFW.GLFW_KEY_RIGHT_SHIFT);
-
-        if (isClicking && isShift) {
-            if (!wasClicking) {
-                if (shiftClickAll.get()) {
-                    Slot focused = getFocusedSlot(screen);
-                    if (focused != null && focused.hasStack()) {
-                        moveAllActionTaken = true;
-                        Item targetItem = focused.getStack().getItem();
-                        boolean clickedInPlayerInventory = focused.inventory == mc.player.getInventory();
-                        for (Slot slot : screen.getScreenHandler().slots) {
-                            boolean slotInPlayerInventory = slot.inventory == mc.player.getInventory();
-                            if (slot.hasStack() && slot.getStack().getItem() == targetItem) {
-                                if (clickedInPlayerInventory == slotInPlayerInventory) {
-                                    mc.interactionManager.clickSlot(screen.getScreenHandler().syncId, slot.id, 0, SlotActionType.QUICK_MOVE, mc.player);
-                                }
-                            }
-                        }
-                    }
-                }
-                if (!moveAllActionTaken) {
-                    processedInDrag.clear();
-                    lastMouseX = mc.mouse.getX();
-                    lastMouseY = mc.mouse.getY();
-                    Slot focused = getFocusedSlot(screen);
-                    if (focused != null && focused.hasStack() && !processedInDrag.contains(focused.id)) {
-                        mc.interactionManager.clickSlot(screen.getScreenHandler().syncId, focused.id, 0, SlotActionType.QUICK_MOVE, mc.player);
-                        processedInDrag.add(focused.id);
-                    }
-                }
-            } else if (!moveAllActionTaken) {
-                double mouseX = mc.mouse.getX();
-                double mouseY = mc.mouse.getY();
-                
-                if (lastMouseX != -1) {
-                    double deltaX = mouseX - lastMouseX;
-                    double deltaY = mouseY - lastMouseY;
-                    double dist   = Math.sqrt(deltaX * deltaX + deltaY * deltaY);
-                    
-                    if (dist > 1 && Math.abs(deltaY) < 14) {
-                        int steps = (int) Math.ceil(dist / 2.0);
-                        for (int i = 0; i <= steps; i++) {
-                            double currentX = lastMouseX + (deltaX * i / steps);
-                            double currentY = lastMouseY + (deltaY * i / steps);
-                            Slot slot = getSlotAt(screen, currentX, currentY);
-                            if (slot != null && slot.hasStack() && !processedInDrag.contains(slot.id)) {
-                                mc.interactionManager.clickSlot(screen.getScreenHandler().syncId, slot.id, 0, SlotActionType.QUICK_MOVE, mc.player);
-                                processedInDrag.add(slot.id);
-                            }
-                        }
-                    }
-                }
-                
-                Slot focused = getFocusedSlot(screen);
-                if (focused != null && focused.hasStack() && !processedInDrag.contains(focused.id)) {
-                    mc.interactionManager.clickSlot(screen.getScreenHandler().syncId, focused.id, 0, SlotActionType.QUICK_MOVE, mc.player);
-                    processedInDrag.add(focused.id);
-                }
-                
-                lastMouseX = mouseX;
-                lastMouseY = mouseY;
+        var hitTest = (HandledScreenAccessor) dragScreen;
+        int steps = Math.max(1, (int) Math.ceil(Math.hypot(dx, dy) / 4));
+        for (int i = steps - 1; i >= 0 && drag != null; i--) {
+            Slot slot = hitTest.tim$slotAt(x - dx * i / steps, y - dy * i / steps);
+            if (slot != null && slot.hasStack() && slot.canTakeItems(mc.player) && drag.visit(slot.inventory, slot.id)) {
+                quickMove(slot.id);
             }
-            wasClicking = true;
-        } else {
-            if (wasClicking) {
-                processedInDrag.clear();
-                lastMouseX = -1;
-                moveAllActionTaken = false;
-            }
-            wasClicking = false;
         }
+    }
+
+    private static boolean shiftDown(long window) {
+        return GLFW.glfwGetKey(window, GLFW.GLFW_KEY_LEFT_SHIFT) == GLFW.GLFW_PRESS
+            || GLFW.glfwGetKey(window, GLFW.GLFW_KEY_RIGHT_SHIFT) == GLFW.GLFW_PRESS;
     }
 
     private boolean performRegearStep() {
@@ -1999,59 +1936,6 @@ public class Inventory101 extends Module {
             error("Failed to parse inventory preset: " + e.getMessage());
         }
         return items;
-    }
-
-    private Slot getSlotAt(HandledScreen<?> screen, double mouseX, double mouseY) {
-        double scaledMouseX = mouseX * mc.getWindow().getScaledWidth() / (double) mc.getWindow().getWidth();
-        double scaledMouseY = mouseY * mc.getWindow().getScaledHeight() / (double) mc.getWindow().getHeight();
-        int[] pos = getGuiPos(screen);
-        if (pos == null) return null;
-        for (Slot slot : screen.getScreenHandler().slots) {
-            int x = pos[0] + slot.x, y = pos[1] + slot.y;
-            if (scaledMouseX >= x && scaledMouseX < x + 16 && scaledMouseY >= y && scaledMouseY < y + 16) return slot;
-        }
-        return null;
-    }
-
-    private int[] getGuiPos(HandledScreen<?> screen) {
-        try {
-            Field fX = HandledScreen.class.getDeclaredField("x"); fX.setAccessible(true);
-            Field fY = HandledScreen.class.getDeclaredField("y"); fY.setAccessible(true);
-            return new int[]{ fX.getInt(screen), fY.getInt(screen) };
-        } catch (Exception ignored) {}
-        try {
-            Field fX = HandledScreen.class.getDeclaredField("field_2776"); fX.setAccessible(true);
-            Field fY = HandledScreen.class.getDeclaredField("field_2777"); fY.setAccessible(true);
-            return new int[]{ fX.getInt(screen), fY.getInt(screen) };
-        } catch (Exception ignored) {}
-        try {
-            Field fW = HandledScreen.class.getDeclaredField("backgroundWidth");  fW.setAccessible(true);
-            Field fH = HandledScreen.class.getDeclaredField("backgroundHeight"); fH.setAccessible(true);
-            int bgW = fW.getInt(screen);
-            int bgH = fH.getInt(screen);
-            return new int[]{ (screen.width - bgW) / 2, (screen.height - bgH) / 2 };
-        } catch (Exception ignored) {}
-        return new int[]{ (screen.width - 176) / 2, (screen.height - 166) / 2 };
-    }
-
-    private Slot getFocusedSlot(HandledScreen<?> screen) {
-        try {
-            Field f = HandledScreen.class.getDeclaredField("focusedSlot");
-            f.setAccessible(true);
-            return (Slot) f.get(screen);
-        } catch (Exception e) {
-            try {
-                Field f = HandledScreen.class.getDeclaredField("field_2787");
-                f.setAccessible(true);
-                return (Slot) f.get(screen);
-            } catch (Exception e2) {
-                return getSlotUnderMouse(screen);
-            }
-        }
-    }
-
-    private Slot getSlotUnderMouse(HandledScreen<?> screen) {
-        return getSlotAt(screen, mc.mouse.getX(), mc.mouse.getY());
     }
 
     private int mapInventoryToSlotId(int invIndex) {

@@ -22,6 +22,8 @@ import com.example.addon.utils.exploration.DungeonProximity.Mode;
 import com.example.addon.utils.exploration.DungeonProximity.Search;
 import com.example.addon.utils.exploration.DungeonActivity.Point;
 import com.example.addon.utils.exploration.DungeonActivity.Room;
+import com.example.addon.utils.exploration.DungeonActivity.Span;
+import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.ColorSetting;
 import meteordevelopment.meteorclient.settings.EnumSetting;
@@ -36,6 +38,9 @@ public final class DungeonActivityTracker<C> {
     private final Setting<EvidenceMode> evidenceMode;
     private final Setting<Integer> evidenceOpacity;
     private final Setting<Boolean> evidenceBeams;
+    private final Setting<Boolean> highlightSplits;
+    private final Setting<Integer> maxSplitGap;
+    private final DungeonSplitShafts splits = new DungeonSplitShafts();
     private final Setting<Boolean> enabled, activityBeams, segmented, highlight, ignoreOwnEdits, debug;
     private final Setting<Integer> threshold, shaftDepth, shaftRadius, tunnelLength;
     private final Setting<Boolean> forgiving, water, unqualified, nearbyHighlights;
@@ -109,6 +114,13 @@ public final class DungeonActivityTracker<C> {
         evidenceMode = group.add(new EnumSetting.Builder<EvidenceMode>().name("evidence-render-mode")
             .description("Mark the entrance, outline the detected route, or show both. Other clues remain single blocks.")
             .defaultValue(EvidenceMode.EntranceOnly).visible(() -> enabled.get() && highlight.get()).build());
+        highlightSplits = group.add(new BoolSetting.Builder().name("highlight-split-shafts")
+            .description("Outline aligned shaft sections and mark cave gaps with rings and dashes. Visual only.")
+            .defaultValue(true).visible(this::showSplitSettings).build());
+        maxSplitGap = group.add(new IntSetting.Builder().name("maximum-split-gap")
+            .description("Maximum open blocks between two enclosed sections of a vertical shaft.")
+            .defaultValue(16).min(1).max(64).sliderRange(1, 64)
+            .visible(() -> showSplitSettings() && highlightSplits.get()).build());
         evidenceOpacity = group.add(new IntSetting.Builder().name("evidence-opacity")
             .description("Scales the current render mode's fill and glow. Zero keeps outlines only; 255 uses full strength. Does not affect beams.")
             .defaultValue(45).min(0).max(255).sliderRange(0, 255).visible(() -> enabled.get() && highlight.get()).build());
@@ -155,8 +167,12 @@ public final class DungeonActivityTracker<C> {
         return enabled.get() && (detectors.get(Kind.DUG).get() || detectors.get(Kind.FILLED).get());
     }
 
+    private boolean showSplitSettings() {
+        return enabled.get() && highlight.get() && detectors.get(Kind.DUG).get();
+    }
+
     public boolean ignoreOwnEdits() { return ignoreOwnEdits.get(); }
-    public void clear() { results.clear(); tunnelersMode = false; }
+    public void clear() { results.clear(); splits.clear(); tunnelersMode = false; }
     public boolean enabled() { return enabled.get(); }
     public boolean beams() { return enabled.get() && activityBeams.get(); }
     public void useMaximumScore() { threshold.set(DungeonActivity.MAX_SCORE); }
@@ -191,6 +207,42 @@ public final class DungeonActivityTracker<C> {
             threshold.get(), kind -> !detectors.containsKey(kind) || detectors.get(kind).get(),
             new Access(shaftDepth.get(), shaftRadius.get(), tunnelLength.get(), forgiving.get(), water.get()),
             new Search(routeMode.get(), horizontal.get(), vertical.get()), debug.get(), tunnelers, routeGrid);
+        splits.clear();
+        if (!highlightSplits.get() || !showSplitSettings()) return;
+        int gap = maxSplitGap.get(), depth = shaftDepth.get();
+        for (Room room : rooms(current)) {
+            for (Evidence route : room.routes()) splits.trace(route, routeGrid, gap, depth, water.get());
+        }
+        for (Evidence route : previews(current)) splits.trace(route, routeGrid, gap, depth, water.get());
+    }
+
+    public void renderSplitShafts(Object current, Render3DEvent event) {
+        if (splits.gaps.isEmpty() || !highlightSplits.get() || !showSplitSettings()
+            || (rooms(current).isEmpty() && previews(current).isEmpty())) return;
+        SettingColor color = color(Kind.DUG);
+        for (Span section : splits.sections) {
+            event.renderer.boxLines(section.minX(), section.minY(), section.minZ(),
+                section.maxX() + 1, section.maxY() + 1, section.maxZ() + 1, color, 0);
+        }
+        for (Span gap : splits.gaps) {
+            double x = gap.minX() + 0.5, z = gap.minZ() + 0.5;
+            for (int y = gap.minY(); y <= gap.maxY(); y++) {
+                event.renderer.line(x, y + 0.2, z, x, y + 0.8, z, color);
+            }
+            drawRing(event, x, gap.minY(), z, color);
+            drawRing(event, x, gap.maxY() + 1, z, color);
+        }
+    }
+
+    private static void drawRing(Render3DEvent event, double x, double y, double z, SettingColor color) {
+        double previousX = x + 0.4, previousZ = z;
+        for (int i = 1; i <= 16; i++) {
+            double angle = i * Math.PI / 8;
+            double nextX = x + 0.4 * Math.cos(angle), nextZ = z + 0.4 * Math.sin(angle);
+            event.renderer.line(previousX, y, previousZ, nextX, y, nextZ, color);
+            previousX = nextX;
+            previousZ = nextZ;
+        }
     }
 }
 
@@ -303,6 +355,7 @@ final class DungeonActivityScan<C> {
                     continue;
                 }
                 if (room.chests().stream().noneMatch(inRange)) continue;
+                List<Evidence> localRoutes = List.of();
                 if (tunnelers != null) {
                     Room supplemental = room.refresh(routeGrid, access);
                     if (search.mode() != Mode.Connected) {
@@ -312,6 +365,7 @@ final class DungeonActivityScan<C> {
                     }
                     room = DungeonTunnelers.supplement(
                         DungeonTunnelers.apply(room, routeGrid, tunnelers, search, access.water()), supplemental);
+                    localRoutes = supplemental.routes();
                 } else if (search.mode() != Mode.Connected) {
                     searching.add(room.corner());
                     room = proximity.computeIfAbsent(room.corner(), key -> new DungeonProximity())
@@ -325,8 +379,14 @@ final class DungeonActivityScan<C> {
                     previews.addAll(filtered.routes());
                     for (Evidence e : filtered.routes()) if (e.nearby()) nearbyPreviews.add(e);
                     belowThreshold = true;
-                    if (!debug) continue;
                 }
+                // Keep scored routes first. Local-only previews never qualify a room for loot.
+                for (Evidence route : localRoutes) {
+                    if (!enabled.test(route.kind()) || DungeonProximity.overlaps(route, room.routes())) continue;
+                    previews.add(route);
+                    if (route.nearby()) nearbyPreviews.add(route);
+                }
+                if (!qualifies && !debug) continue;
                 for (Point p : filtered.chests()) {
                     int dx = p.x() - x, dy = p.y() - y, dz = p.z() - z;
                     double squared = dx * dx + dy * dy + dz * dz;
